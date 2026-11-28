@@ -4,6 +4,7 @@
 default_mode "locked"
 pane_frames true
 pane_frame_style "full"
+session_indicator false
 
 keybinds {
     shared {
