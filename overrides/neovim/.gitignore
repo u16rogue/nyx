@@ -10,3 +10,5 @@
 !/lua/draw/init.lua
 !/lua/draw/model.lua
 !/lua/draw/route.lua
+!/lua/jj/
+!/lua/jj/init.lua

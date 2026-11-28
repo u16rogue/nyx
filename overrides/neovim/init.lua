@@ -58,6 +58,8 @@ vim.api.nvim_create_autocmd('VimLeavePre', {
     callback = function()
         local session_path = vim.fn.getcwd() .. '/.nvimsession'
         if vim.fn.filereadable(session_path) == 1 then
+            -- an open review (lua/jj) is not part of the session
+            if package.loaded['jj'] then require('jj').close() end
             vim.cmd('mksession! .nvimsession')
         end
     end,
@@ -210,6 +212,19 @@ require('gitsigns').setup({
         changedelete = { text = '~' },
     },
 })
+
+-- [[ Jujutsu ]]
+-- `:jj show [revsets...]` reviews changes side by side in a tab of its own, read only (lua/jj).
+-- Without a revset it is every mutable change up to `@`.
+-- More than one change also gets an `all` group, the stack as if it were one change.
+-- In there: `]f`/`[f` file, `]c`/`[c` hunk, `gw` who wrote the lines, `gf` opens the file in the session, `q` closes.
+vim.api.nvim_create_user_command('Jj', function(opts) require('jj').command(opts) end, {
+    nargs    = '+',
+    complete = function(...) return require('jj').complete(...) end,
+    desc     = 'Jujutsu: show [revsets...]',
+})
+-- user commands can't be lower case, so a `jj` typed as the command name becomes `Jj`
+vim.cmd([[cnoreabbrev <expr> jj getcmdtype() ==# ':' && getcmdline() ==# 'jj' ? 'Jj' : 'jj']])
 
 -- [[ Scope / indent visuals ]]
 -- rainbow-delimiters needs no setup; colours (and dimness) are set in the theme section
