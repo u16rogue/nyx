@@ -12,3 +12,5 @@
 !/lua/draw/route.lua
 !/lua/jj/
 !/lua/jj/init.lua
+!/lua/jj/show.lua
+!/lua/jj/squash.lua

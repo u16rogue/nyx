@@ -58,8 +58,8 @@ vim.api.nvim_create_autocmd('VimLeavePre', {
     callback = function()
         local session_path = vim.fn.getcwd() .. '/.nvimsession'
         if vim.fn.filereadable(session_path) == 1 then
-            -- an open review (lua/jj) is not part of the session
-            if package.loaded['jj'] then require('jj').close() end
+            -- an open review (lua/jj/show.lua) is not part of the session
+            if package.loaded['jj.show'] then require('jj.show').close() end
             vim.cmd('mksession! .nvimsession')
         end
     end,
@@ -214,17 +214,20 @@ require('gitsigns').setup({
 })
 
 -- [[ Jujutsu ]]
--- `:jj show [revsets...]` reviews changes side by side in a tab of its own, read only (lua/jj).
+-- `:jj show [revsets...]` reviews changes side by side in a tab of its own, read only (lua/jj/show.lua).
 -- Without a revset it is every mutable change up to `@`.
 -- More than one change also gets an `all` group, the stack as if it were one change.
--- In there: `]f`/`[f` file, `]c`/`[c` hunk, `gw` who wrote the lines, `gf` opens the file in the session, `q` closes.
+-- `:'<,'>jj squash [change]` moves what `@` changed on the selected lines into a change below it,
+-- or does nothing at all if that would conflict (lua/jj/squash.lua). Without a change it asks.
+-- In the review: `]f`/`[f` file, `]c`/`[c` hunk, `gw` who wrote the lines, `gf` opens the file in the session, `q` closes.
 vim.api.nvim_create_user_command('Jj', function(opts) require('jj').command(opts) end, {
     nargs    = '+',
+    range    = true,
     complete = function(...) return require('jj').complete(...) end,
-    desc     = 'Jujutsu: show [revsets...]',
+    desc     = 'Jujutsu: show [revsets...], squash [change]',
 })
--- user commands can't be lower case, so a `jj` typed as the command name becomes `Jj`
-vim.cmd([[cnoreabbrev <expr> jj getcmdtype() ==# ':' && getcmdline() ==# 'jj' ? 'Jj' : 'jj']])
+-- user commands can't be lower case, so a `jj` typed as the command name becomes `Jj`, also after a range
+vim.cmd([[cnoreabbrev <expr> jj getcmdtype() ==# ':' && getcmdline() =~# '^[''<>%.$0-9,;+-]*jj$' ? 'Jj' : 'jj']])
 
 -- [[ Scope / indent visuals ]]
 -- rainbow-delimiters needs no setup; colours (and dimness) are set in the theme section

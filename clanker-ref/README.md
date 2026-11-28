@@ -25,5 +25,5 @@ nyx is a NixOS flake: host and user configurations (`nixos/`), wrapped packages 
 - [overrides/opencode.md](overrides/opencode.md): how the wrapper carries the configuration, where agents and tui plugins go, testing one without a rebuild
 - [overrides/neovim.md](overrides/neovim.md): what the editor override carries versus what a project provides, lua-language-server setup
 - [overrides/neovim-draw.md](overrides/neovim-draw.md): draw mode, why the text is the only state, how shapes and attachments are parsed, routing, testing mouse input without a screen
-- [overrides/neovim-jj.md](overrides/neovim-jj.md): `:Jj show`, the review tab, why jj writes the trees through `--tool`, what keeps the session out of it, testing
+- [overrides/neovim-jj.md](overrides/neovim-jj.md): `:jj show` (the review tab, why jj writes the trees through `--tool`, what keeps the session out of it) and `:jj squash` of a line selection, testing
 - [overrides/nixpak.md](overrides/nixpak.md): conventions of the nixpak sandboxed overrides, the document portal ordering, obs-studio and moonlight-stream notes

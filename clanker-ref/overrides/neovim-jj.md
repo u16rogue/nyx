@@ -1,6 +1,6 @@
-# overrides/neovim: `:Jj show`
+# overrides/neovim: `:jj show` and `:jj squash`
 
-`overrides/neovim/lua/jj/init.lua`, the command is registered in `init.lua`. A read only review of changes in its own tab: file panel, before, after. The user reviews with `jj show`, this is the same thing for changes too large to read as one stream.
+`overrides/neovim/lua/jj/show.lua`. `lua/jj/init.lua` only has the `:Jj` dispatch, the completion and what the subcommands share (`run`, `errorNotify`), a subcommand is a module of its own. The command is registered in the override's `init.lua`. A read only review of changes in its own tab: file panel, before, after. The user reviews with `jj show`, this is the same thing for changes too large to read as one stream.
 
 ## Design
 
@@ -17,6 +17,18 @@
 - Closing any of the three windows closes the review (`WinClosed`). `VimLeavePre` in `init.lua` closes it before `mksession`, or the session would restore three empty windows.
 - A new `:Jj show` replaces the open review only once its data is ready, a failing revset leaves the old one up.
 
+## `:'<,'>jj squash [change]`
+
+`overrides/neovim/lua/jj/squash.lua`. Moves what `@` changed on the selected lines of the current file into a change below `@`.
+
+- `jj squash --from @ --into <change> --tool` with a fileset for the one file. The "diff editor" is `cp <prepared> $right/<path>`: Neovim builds the file jj should take (the `@-` version plus the selection, `selectionApply`) before jj runs. No shell and no interactive tool.
+- `--use-destination-message` is required. Without it jj opens an editor to combine descriptions when the selection is all of a described `@`, which hangs.
+- The user's rule is all or nothing. The op id is read before the squash, the conflicted changes in `<change>::` are compared before and after, and a new one means `jj op restore`. A failed squash is not restored, nothing happened and a restore across the snapshot would put older file contents back.
+- The destination must be in `::@-`. Anything else would change the working copy file under the buffer.
+- A modified buffer is an error, not written for the user. jj reads the disk.
+- `selectionApply` works on raw bytes split after each `\n`, so CRLF and a missing final newline survive. Hunks come from `vim.text.diff` with `linematch`, which is what lets a part of a block move. On tiny inputs linematch pairs lines oddly, real code is fine.
+- A cmdline abbreviation with `|` in its expression is cut there and expands to nothing, silently. The `:jj` pattern uses a character class for the range prefix for that reason.
+
 ## Testing
 
-Build a scratch jj repo (add, modify, delete, rename, binary, merge), start the installed `nvim` in tmux as in [neovim-draw.md](neovim-draw.md) with `--cmd "set rtp^=<repo>/overrides/neovim"` and define `:Jj` with `-c`, then `send-keys` and `capture-pane`. The store copy of `lua/` is ahead on the runtimepath but has no `jj` module until rebuilt, so the working copy one loads. `nix build .#neovim` checks the `.gitignore` lines, an un-ignored file is missing from the fileset.
+Build a scratch jj repo (add, modify, delete, rename, binary, merge), start the installed `nvim` in tmux as in [neovim-draw.md](neovim-draw.md) with `--cmd "set rtp^=<repo>/overrides/neovim"` and define `:Jj` with `-c`, then `send-keys` and `capture-pane`. For anything touching the command or the abbreviation, run the built package instead, quoting them into `-c` is a trap. The store copy of `lua/` is ahead on the runtimepath but has no `jj` module until rebuilt, so the working copy one loads. `nix build .#neovim` checks the `.gitignore` lines, an un-ignored file is missing from the fileset. Run a jj command first (`jj status`): the flake reads the git index, and a new file only gets there when jj snapshots.
