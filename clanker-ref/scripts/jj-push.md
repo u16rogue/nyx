@@ -15,4 +15,4 @@ A project fresh out of `ssm init` has no commit, so no bookmark can exist yet. `
 
 ## Testing
 
-It runs outside a sandbox with a faked context: `NYX_SBX_SHELL_DIR=<t>/sbx`, a `<project>/.nyx-sbx/ptr` symlink to `<t>/sbx/ctx`, the identity in `<t>/sbx/ctx/fs-root/$HOME/.config/jj/config.toml` with `signing.backend = "ssh"` and a throwaway `ssh-keygen` key, a bare repo as origin. Unset `NYX_SBX_ID` for the call.
+It runs outside a sandbox with a faked context: `NYX_SBX_SHELL_DIR=<t>/sbx`, a `<project>/.nyx-sbx/ptr` symlink to `<t>/sbx/ctx`, the identity in `<project>/.jj/local.toml` (or the fallback `<t>/sbx/ctx/fs-root/$HOME/.config/jj/config.toml`) with `signing.backend = "ssh"` and a throwaway `ssh-keygen` key, a bare repo as origin. Unset `NYX_SBX_ID` for the call.

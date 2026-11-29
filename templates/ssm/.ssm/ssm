@@ -1313,25 +1313,27 @@ modeOf_init() {
 }
 
 # sandbox step that sets jj's identity and signing key from the git answers.
-# jj doesn't read git's config, they go into the sandbox's repo config (`jj config set --repo`, stored
-# in the sandbox home) so the tracked .jj.toml stays free of personal info. the working copy was
-# created before the identity existed so its author is updated. the key is a gpg fingerprint, nothing
-# is signed in the sandbox, `jj-push` on the host reads the identity and key from here and signs
+# jj doesn't read git's config, they go into the untracked .jj/local.toml so the tracked .jj.toml
+# stays free of personal info. jj's own repo config (`jj config set --repo`) is kept in the home, in
+# a sandbox that is its context and gone with it. the devshell loads the file through JJ_CONFIG, here
+# it's the only user config so `--user` writes to it. the working copy was created before the
+# identity existed so its author is updated. the key is a gpg fingerprint, nothing is signed in the
+# sandbox, `jj-push` on the host reads the identity and key from here and signs
 addJjConfigStep() {
     [[ -d "$ssm_root/.jj" ]] || command -v jj &> /dev/null || return 0
     local -a cmds=()
-    [[ "${d["git_user"]}" != "<nil>" ]] && cmds+=("jj config set --repo user.name ${d["git_user"]@Q}")
-    [[ "${d["git_mail"]}" != "<nil>" ]] && cmds+=("jj config set --repo user.email ${d["git_mail"]@Q}")
+    [[ "${d["git_user"]}" != "<nil>" ]] && cmds+=("jj config set --user user.name ${d["git_user"]@Q}")
+    [[ "${d["git_mail"]}" != "<nil>" ]] && cmds+=("jj config set --user user.email ${d["git_mail"]@Q}")
     (( ${#cmds[@]} )) && cmds+=("jj metaedit --update-author")
     if [[ "${d["git_signkey"]}" != "<nil>" ]]; then
-        cmds+=("jj config set --repo signing.backend gpg" "jj config set --repo signing.key ${d["git_signkey"]@Q}")
+        cmds+=("jj config set --user signing.backend gpg" "jj config set --user signing.key ${d["git_signkey"]@Q}")
     fi
     (( ${#cmds[@]} )) || return 0
 
     local joined
     joined="$(printf '%s && ' "${cmds[@]}")"
     addStep sandbox_steps "sandbox:jj:config" \
-        "if command -v jj &> /dev/null; then ${joined% && }; else printWarn 'jj is unavailable, set its identity and signing key yourself (jj config set --repo)'; fi"
+        "if command -v jj &> /dev/null; then (export JJ_CONFIG=\"\$PWD/.jj/local.toml\"; ${joined% && }); else printWarn 'jj is unavailable, set its identity and signing key yourself (.jj/local.toml)'; fi"
 }
 
 # sandbox step that adds the project's .nvim.lua to neovim's trust list

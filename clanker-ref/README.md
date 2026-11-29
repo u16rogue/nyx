@@ -17,6 +17,7 @@ nyx is a NixOS flake: host and user configurations (`nixos/`), wrapped packages 
 
 ## File Index
 
+- [jj-config.md](jj-config.md): where a project's jj config lives (`.jj.toml`, `.jj/local.toml`, jj's own repo config in the home), how it is loaded, why not the repo config
 - [nixos/efsp.md](nixos/efsp.md): partial preservation, how it rides on the preservation module, the generation links, installer interaction
 - [scripts/sbx-shell.md](scripts/sbx-shell.md): the sandbox's terms, mount and cover semantics, what is exposed inside, nix-develop, project secrets, hazards
 - [scripts/jj-push.md](scripts/jj-push.md): first push of a new project, how the bookmark and its tracking come to exist, rejected alternatives, testing outside a sandbox

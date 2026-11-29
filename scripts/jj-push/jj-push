@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # jj-push [jj git push args]: signs and pushes a jj repo that's worked on inside an sbx-shell sandbox,
 # run on the host where the signing keys are. the identity and signing key are read as plain values
-# from the sandbox's jj config (<context>/fs-root/$HOME/.config/jj, user and repo config) since the
-# host's jj can't see it. nothing else from the sandbox's or the project's jj config is loaded, both
-# are writable from inside the sandbox and jj config can run commands (aliases, editor, tools)
+# from the project's .jj/local.toml, and below it from the sandbox's jj config
+# (<context>/fs-root/$HOME/.config/jj, user and repo config) since the host's jj can't see that.
+# nothing else from the sandbox's or the project's jj config is loaded, all of it is writable from
+# inside the sandbox and jj config can run commands (aliases, editor, tools)
 #
 # it moves the nearest bookmark below @ up to the newest finished change and pushes. a repo without a
 # bookmark yet (a new project) gets one named after git's init.defaultBranch (main). changes whose message starts
@@ -43,23 +44,27 @@ context="$(realpath -e -- "$root/.nyx-sbx/ptr")" || die "can't resolve the sandb
 [[ "${context%/*}" == "$sbx_dir" ]] || die "sandbox context $context isn't inside $sbx_dir"
 sbx_root="$context/fs-root"
 
-sbx_files=("$sbx_root/$HOME/.config/jj/config.toml")
+# file and the directory it has to really be inside, later files win
+sbx_files=("$sbx_root/$HOME/.config/jj/config.toml" "$sbx_root")
 # jj only creates the config id once the repo config is first used
 if [[ -e "$root/.jj/repo/config-id" ]]; then
     config_id="$(< "$root/.jj/repo/config-id")" || die "can't read $root/.jj/repo/config-id"
     [[ "$config_id" =~ ^[0-9a-f]+$ ]] || die "unexpected repo config id: $config_id"
-    sbx_files+=("$sbx_root/$HOME/.config/jj/repos/$config_id/config.toml")
+    sbx_files+=("$sbx_root/$HOME/.config/jj/repos/$config_id/config.toml" "$sbx_root")
 fi
+project_root="$(realpath -e -- "$root")" || die "can't resolve $root"
+sbx_files+=("$root/.jj/local.toml" "$project_root")
 
-# the sandbox can plant symlinks, only files that really are inside its root are read
+# the sandbox can plant symlinks, only files that really are inside the sandbox or the project are read
 sbx_config=""
-for file in "${sbx_files[@]}"; do
-    [[ -e "$file" ]] || continue
+for (( i = 0; i < ${#sbx_files[@]}; i += 2 )); do
+    file="${sbx_files[i]}"
+    [[ -e "$file" || -L "$file" ]] || continue
     resolved="$(realpath -e -- "$file")" || die "can't resolve $file"
-    [[ "$resolved" == "$sbx_root/"* && -f "$resolved" ]] || die "$file points outside the sandbox"
+    [[ "$resolved" == "${sbx_files[i + 1]}/"* && -f "$resolved" ]] || die "$file points outside ${sbx_files[i + 1]}"
     sbx_config="${sbx_config:+"$sbx_config:"}$resolved"
 done
-[[ -n "$sbx_config" ]] || die "the sandbox has no jj config, set the identity and signing key inside it first (jj config set --repo)"
+[[ -n "$sbx_config" ]] || die "no jj config for this project, set the identity and signing key in $root/.jj/local.toml first"
 
 # read from / so no repo config joins in, the values are only printed
 sbxGet() {
@@ -70,11 +75,11 @@ user_name="$(sbxGet user.name)"
 user_email="$(sbxGet user.email)"
 signing_backend="$(sbxGet signing.backend)"
 signing_key="$(sbxGet signing.key)"
-[[ -n "$user_name" && -n "$user_email" ]] || die "the sandbox's jj config has no user.name/user.email"
-[[ -n "$signing_key" ]] || die "the sandbox's jj config has no signing.key, the commits must be signed"
+[[ -n "$user_name" && -n "$user_email" ]] || die "the project's jj config has no user.name/user.email (.jj/local.toml)"
+[[ -n "$signing_key" ]] || die "the project's jj config has no signing.key (.jj/local.toml), the commits must be signed"
 case "$signing_backend" in
     gpg|gpgsm|ssh) ;;
-    *) die "unsupported signing.backend '$signing_backend' in the sandbox's jj config (gpg, gpgsm or ssh)" ;;
+    *) die "unsupported signing.backend '$signing_backend' in the project's jj config (gpg, gpgsm or ssh)" ;;
 esac
 
 # json strings are valid toml basic strings
