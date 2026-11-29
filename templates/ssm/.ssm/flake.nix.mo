@@ -63,7 +63,7 @@
             {{#flake_devshell_frags}}
                 {{.}} = pkgs.mkShellNoCC {
                     inputsFrom = lib.attrValues shells;
-                    packages = with pkgs; [ nil bash-language-server shellcheck lua-language-server ];
+                    packages = with pkgs; [ nil bash-language-server shellcheck lua-language-server sops age ];
                     shellHook = /*bash*/ ''
                         export NIX_FRAGMENT="{{.}}"
                         if [ -f "$PWD/.jj.toml" ]; then
@@ -103,7 +103,7 @@
         {{#flake_devshell_frags}}
             {{.}} = pkgs.mkShellNoCC {
                 inputsFrom = lib.attrValues shells;
-                packages = with pkgs; [ git jujutsu nil bash-language-server shellcheck lua-language-server ];
+                packages = with pkgs; [ git jujutsu nil bash-language-server shellcheck lua-language-server sops age ];
                 shellHook = /*bash*/ ''
                     export NIX_FRAGMENT="{{.}}"
                     if [ -f "$PWD/.jj.toml" ]; then

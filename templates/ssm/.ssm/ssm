@@ -24,6 +24,8 @@ ssm_default_flake="github:u16rogue/nyx"
 # stands for every file below it, `.mo` files are rendered and lose the extension. flake.nix and the
 # subprojects aren't here: they're rendered from answers that aren't kept and are the project's own
 ssm_sync_entries=("AGENTS.md" ".jj.toml" ".gitignore.mo" ".ignore.mo" ".nvim.lua.mo" ".nvim" ".nyx-sbx" "scripts")
+# where the sops encrypted secrets go, see the `secrets (sops)` block
+ssm_secrets_dir="secrets"
 
 printErr() {
     printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
@@ -79,6 +81,37 @@ templates are taken from where the ssm script is: the project's own .ssm
         NYX_SSM_FLAKE or github:u16rogue/nyx (a local checkout works too).
         an ssm that isn't the project's .ssm/ssm has nothing to replace
         and only does the \`sync\`.
+    secrets [<mode>]
+        the project's secrets are plain sops files in secrets/, .sops.yaml
+        says who can decrypt them. sops alone is enough to work with them
+        (\`sops edit\`, \`sops exec-env\`), these keep the rest in step:
+        init [<recipient>]
+            create .sops.yaml and secrets/ and un-ignore
+            them. the first recipient is a gpg fingerprint or an age
+            public key, the git signing key by default.
+        edit <name>
+            create or edit secrets/<name> in the editor, sops picks the
+            format from the extension (.env .yaml .json .ini, anything
+            else is encrypted as a whole). a new one is un-ignored and
+            can be exposed to the sandbox right away.
+        expose <name> <env|file> [<at>]
+            say what it is to the sandbox, in the \`_entries\` of .sops.yaml
+            (sops ignores them, \`sbx-shell nix-develop\` acts on them).
+            env: its variables are exported into the shell. file: it's
+            decrypted to /run/nyx-secrets/<name> and symlinked at <at>
+            (eg. api/.aws/credentials) if given. one of each is kept.
+        hide <name> [<env|file>]
+            take it out of the sandbox again, or only one of the two.
+        rm <name>
+            delete it along with its un-ignore and entries.
+        list (default)
+            the secrets, whether they're encrypted and where they end up
+            in the sandbox.
+        rekey
+            \`sops updatekeys\` on every secret, after the recipients in
+            .sops.yaml changed.
+        check
+            fail if a file in secrets/ isn't encrypted.
     help
         show this message.
 --------------------------------------------------------------------------------"
@@ -130,6 +163,10 @@ main() {
         awk nixpkgs#gawk         \
     );
 
+    # sops needs gpg for pgp recipients, that one has to come from the host and its keyring
+    # yq is mikefarah's (yq-go), it edits the `_entries` of .sops.yaml
+    [[ "${1:-}" == secrets ]] && required_programs+=(sops nixpkgs#sops yq nixpkgs#yq-go)
+
     if [[ -z "${NYX_NIXPKGS:-}" ]] && command -v nix &> /dev/null; then
         NYX_NIXPKGS="$(hostNixpkgsRef)";
     fi
@@ -142,6 +179,11 @@ main() {
         packages+=("${required_programs[i + 1]}");
         command -v "${required_programs[i]}" > /dev/null || missing=1;
     done
+
+    # the python yq wrapper has the same name and another language
+    if [[ "${1:-}" == secrets ]] && (( ! missing )) && ! yq --version 2> /dev/null | grep -q mikefarah; then
+        missing=1
+    fi
 
     if (( missing )); then
         if [[ -n "${NYX_INIT_IN_SHELL:-}" ]]; then
@@ -199,6 +241,7 @@ main() {
         add) modeOf_add "${@:2}" ;;
         sync) modeOf_sync "${@:2}" ;;
         update) modeOf_update "${@:2}" ;;
+        secrets) modeOf_secrets "${@:2}" ;;
         #pin) modeOf_pin ;;
         help|-h|--help) modeOf_help ;;
         *) printErr "unknown mode: $1"; modeOf_help; exit 1 ;;
@@ -387,6 +430,10 @@ validateNewSubprojectName() {
     fi
     if hasSubproject "$1"; then
         printErr "subproject already exists: '$1'"
+        return 1
+    fi
+    if [[ "$1" == "$ssm_secrets_dir" ]]; then
+        printErr "'$1' is where the project secrets go"
         return 1
     fi
     if [[ -e "$ssm_root/$1" ]]; then
@@ -965,6 +1012,21 @@ resolveGitFromMail() {
         d["git_signkey"]="${key:-"<nil>"}"
         d_meta["git_signkey"]="${key:+"(from gpg)"}"
     fi
+    resolveSopsFromSignkey
+}
+
+# fills sops_recipient from git_signkey if it's still <nil> or was derived from a previous key.
+# the signing key is a gpg fingerprint, sops can encrypt the project's secrets to the same key
+resolveSopsFromSignkey() {
+    [[ "${d["sops_recipient"]}" == "<nil>" || "${d_meta["sops_recipient"]}" == "(from git_signkey)" ]] || return 0
+    local key="${d["git_signkey"]//[[:space:]]/}"
+    if [[ "$(sopsRecipientKind "$key")" == pgp ]]; then
+        d["sops_recipient"]="$key"
+        d_meta["sops_recipient"]="(from git_signkey)"
+    else
+        d["sops_recipient"]="<nil>"
+        d_meta["sops_recipient"]=""
+    fi
 }
 
 drawTuiEdit() {
@@ -974,6 +1036,7 @@ drawTuiEdit() {
         flake_devshell_frags) drawTuiFrags ;;
         subprojects) drawTuiSubprojects ;;
         git_mail) drawTuiInput "$key" && resolveGitFromMail ;;
+        git_signkey) drawTuiInput "$key" && resolveSopsFromSignkey ;;
         sandbox_id) drawTuiSandboxId ;;
         *) drawTuiInput "$key" ;;
     esac
@@ -1018,7 +1081,7 @@ drawTui() {
 }
 
 modeOf_init() {
-    local -a d_opts=("project_name" "project_description" "sandbox_id" "nixpkgs_pin" "flake_systems" "flake_devshell_frags" "subprojects" "git_mail" "git_user" "git_signkey" "git_ssh_id" "git_origin")
+    local -a d_opts=("project_name" "project_description" "sandbox_id" "nixpkgs_pin" "flake_systems" "flake_devshell_frags" "subprojects" "git_mail" "git_user" "git_signkey" "sops_recipient" "git_ssh_id" "git_origin")
     local -A d
     local -A d_meta # has the same keys as d(ata) but it just contains "messages"
 
@@ -1049,6 +1112,7 @@ modeOf_init() {
     d["git_user"]="<nil>"
     d["git_mail"]="<nil>"
     d["git_signkey"]="<nil>"
+    d["sops_recipient"]="<nil>"
     d["git_ssh_id"]="<nil>"
     d["git_origin"]="<nil>"
     d_meta["git_origin"]="(placeholder)"
@@ -1199,9 +1263,22 @@ modeOf_init() {
         renderSubproject "$sub" "${subproject_types["$sub"]}" || die "failed to create subproject '$sub'"
     done
 
+    # the sops setup, encrypting to the given recipient. without one it's left to `ssm secrets init`
+    local has_secrets=0
+    if [[ "${d["sops_recipient"]}" != "<nil>" ]]; then
+        if sopsRecipientKind "${d["sops_recipient"]}" > /dev/null; then
+            secretsScaffold "$ssm_stage" "${d["sops_recipient"]}" || die "failed to create the secrets setup"
+            has_secrets=1
+        else
+            # shellcheck disable=SC2016
+            printWarn "sops_recipient isn't a gpg fingerprint or an age public key, skipping the secrets setup (\`ssm secrets init\` does it later)"
+        fi
+    fi
+
     # flakes only see files tracked by git
     # also tracks the editor config and .ignore
     local -a tracked=(".gitignore" ".ignore" "flake.nix" ".nyx-sbx" ".nvim.lua" ".nvim" "${subprojects[@]}")
+    (( has_secrets )) && tracked+=(".sops.yaml" "$ssm_secrets_dir")
     # track the copied agent instructions
     [[ -f "$ssm_stage/AGENTS.md" || -f "$ssm_root/AGENTS.md" ]] && tracked+=("AGENTS.md")
     # track the project jj config
@@ -1223,6 +1300,9 @@ modeOf_init() {
     # shellcheck disable=SC2016
     hint='origin is a placeholder, set it with `git remote set-url origin <url>` before the first push'
     [[ "${d["git_origin"]}" == "<nil>" ]] && (( ! repo_init )) && run_done_hints+=("${hint@Q}")
+    # shellcheck disable=SC2016
+    hint='add a secret with `ssm secrets edit <name>`'
+    (( has_secrets )) && run_done_hints+=("${hint@Q}")
 
     commitStage flake.nix .gitignore || die "failed to move the rendered project into place"
     cleanupStage
@@ -1529,6 +1609,339 @@ modeOf_add() {
     offerRunScript
 
     exit 0
+}
+
+# secrets (sops)
+# the project's secrets are plain sops files in "$ssm_secrets_dir", who can decrypt them is declared
+# in .sops.yaml and nothing about them needs ssm or nyx: `sops edit`, `sops exec-env` and
+# `sops updatekeys` work as is. the modes below only do the bookkeeping around it: the inverse
+# ignore and the `_entries` list in .sops.yaml. sops ignores that key, it says what each secret is
+# to the sandbox (`as: env`, or `as: file` with an optional `at`) and `sbx-shell nix-develop` acts
+# on it. none of it is shipped in .ssm, `sync` has nothing to replace
+
+# prints the .sops.yaml key (pgp or age) a recipient goes under, fails if it's neither
+# sopsRecipientKind <gpg fingerprint|age public key>
+sopsRecipientKind() {
+    if [[ "$1" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+        printf 'pgp\n'
+    elif [[ "$1" =~ ^age1[0-9a-z]{58}$ ]]; then
+        printf 'age\n'
+    else
+        return 1
+    fi
+}
+
+# appends <line> to <file> unless it's already one of its lines
+# fileLineEnsure <file> <line>
+fileLineEnsure() {
+    grep -qxF -- "$2" "$1" 2> /dev/null && return 0
+    [[ -s "$1" && -n "$(tail -c 1 -- "$1")" ]] && printf '\n' >> "$1"
+    printf '%s\n' "$2" >> "$1"
+}
+
+# removes every line of <file> that equals <line>, written through to keep the file mode
+# fileLineDrop <file> <line>
+fileLineDrop() {
+    local kept
+    [[ -f "$1" ]] || return 0
+    kept="$(grep -vxF -- "$2" "$1")"
+    printf '%s' "${kept:+"$kept"$'\n'}" > "$1"
+}
+
+# creates what's missing of .sops.yaml and the secrets directory in <root>, existing files are
+# kept. <recipient> is only used for a new .sops.yaml
+# secretsScaffold <root> <recipient>
+secretsScaffold() {
+    local base="$1" recipient="$2" kind
+    if [[ ! -e "$base/.sops.yaml" ]]; then
+        kind="$(sopsRecipientKind "$recipient")" || { printErr "not a gpg fingerprint or an age public key: '$recipient'"; return 1; }
+        printLog "creating .sops.yaml"
+        printf '%s\n' \
+            "# who can decrypt what, sops uses the first rule whose path_regex matches the file." \
+            "# \`pgp\` takes gpg fingerprints and \`age\` takes age public keys, both comma separated." \
+            "# run \`ssm secrets rekey\` after changing the recipients of a rule" \
+            "creation_rules:" \
+            "    - path_regex: ^$ssm_secrets_dir/" \
+            "      $kind: $recipient" \
+            "# not read by sops: what each secret is to the sandbox, \`sbx-shell nix-develop\` decrypts the" \
+            "# listed ones into it. \`as: env\` exports the file's variables into the shell, \`as: file\`" \
+            "# makes it a file at /run/nyx-secrets/<file name>, symlinked at \`at\` if given." \
+            "#     - file: $ssm_secrets_dir/web.env        - file: $ssm_secrets_dir/aws_credentials" \
+            "#       as: env                        as: file" \
+            "#                                      at: api/.aws/credentials" \
+            "_entries: []" \
+            > "$base/.sops.yaml" || { printErr "failed to create .sops.yaml"; return 1; }
+    fi
+    if [[ ! -e "$base/$ssm_secrets_dir/.gitignore" ]]; then
+        printLog "creating $ssm_secrets_dir/"
+        { mkdir -p -- "$base/$ssm_secrets_dir" && printf '%s\n' '**' '.*' '!/.gitignore' > "$base/$ssm_secrets_dir/.gitignore"; } \
+            || { printErr "failed to create $ssm_secrets_dir/.gitignore"; return 1; }
+    fi
+}
+
+secretsAssertReady() {
+    # shellcheck disable=SC2016
+    [[ -f "$ssm_root/.sops.yaml" && -d "$ssm_root/$ssm_secrets_dir" ]] || die 'the project has no secrets set up, run `ssm secrets init` first'
+}
+
+# a secret is a file directly in the secrets directory
+secretNameAssert() {
+    [[ -n "${1:-}" ]] || die "a secret name is required"
+    [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "invalid secret name: '$1'"
+}
+
+secretIsEncrypted() {
+    sops filestatus "$1" 2> /dev/null | grep -q '"encrypted":[[:space:]]*true'
+}
+
+secretKindAssert() {
+    [[ "$1" == env || "$1" == file ]] || die "a secret is exposed as env or file, not '$1'"
+}
+
+# the same rules sbx-shell enforces on `at`
+secretTargetAssert() {
+    [[ "$1" != /* && "$1" != -* && "/$1/" != */../* && ! "$1" =~ [[:space:]] ]] \
+        || die "a secret is linked at a path inside the project without whitespace: '$1'"
+    [[ "$1" != .nyx-sbx && "$1" != .nyx-sbx/* ]] || die "a secret can't be linked inside .nyx-sbx: '$1'"
+}
+
+# prints the `_entries` of <name> as "<kind>" or "<kind> <at>" lines, nothing if it has none
+# entriesRead <name>
+entriesRead() {
+    [[ -f "$ssm_root/.sops.yaml" ]] || return 0
+    # shellcheck disable=SC2016
+    FILE="$ssm_secrets_dir/$1" yq -r '(._entries // []) | .[] | select(.file == strenv(FILE)) | [.as // "", .at // ""] | join(" ")' \
+        "$ssm_root/.sops.yaml" | sed -e 's/ $//' -e '/^$/d'
+}
+
+# removes the `_entries` of <name>, only the ones of <kind> if given
+# entriesDrop <name> [<kind>]
+entriesDrop() {
+    # shellcheck disable=SC2016
+    FILE="$ssm_secrets_dir/$1" KIND="${2:-}" yq -i -I 4 \
+        '._entries = [(._entries // []) | .[] | select((.file == strenv(FILE) and (strenv(KIND) == "" or .as == strenv(KIND))) | not)]' \
+        "$ssm_root/.sops.yaml"
+}
+
+# lists <name> in `_entries`, replacing its previous entries of that kind
+# entriesSet <name> <kind> [<at>]
+entriesSet() {
+    entriesDrop "$1" "$2" || return 1
+    local entry='{"file": strenv(FILE), "as": strenv(KIND)}'
+    [[ -n "${3:-}" ]] && entry='{"file": strenv(FILE), "as": strenv(KIND), "at": strenv(AT)}'
+    FILE="$ssm_secrets_dir/$1" KIND="$2" AT="${3:-}" yq -i -I 4 "._entries += [$entry]" "$ssm_root/.sops.yaml"
+}
+
+# removes the links sbx-shell left for the entries of <name>, only the ones that still are its.
+# has to run before the entries are dropped
+# secretLinksDrop <name> [<kind>]
+secretLinksDrop() {
+    [[ -z "${2:-}" || "$2" == file ]] || return 0
+    local kind target
+    while read -r kind target; do
+        [[ "$kind" == file && -n "$target" && -L "$target" && "$(readlink -- "$target")" == /run/nyx-secrets/* ]] || continue
+        rm -f -- "$target" && printLog "removed the link $target"
+    done < <(entriesRead "$1")
+}
+
+# prints every file below the secrets directory relative to it, the ignore aside
+secretsRead() {
+    [[ -d "$ssm_root/$ssm_secrets_dir" ]] || return 0
+    find "$ssm_root/$ssm_secrets_dir" -type f ! -name .gitignore -printf '%P\n' | sort
+}
+
+modeOf_secrets() {
+    local mode="${1:-list}"
+    (( $# )) && shift
+    case "$mode" in
+        init) modeOf_secretsInit "$@" ;;
+        edit) modeOf_secretsEdit "$@" ;;
+        expose) modeOf_secretsExpose "$@" ;;
+        hide) modeOf_secretsHide "$@" ;;
+        rm) modeOf_secretsRm "$@" ;;
+        list) modeOf_secretsList ;;
+        rekey) modeOf_secretsRekey ;;
+        check) modeOf_secretsCheck ;;
+        *) printErr "unknown secrets mode: $mode"; modeOf_help; exit 1 ;;
+    esac
+    exit 0
+}
+
+# modeOf_secretsInit [<recipient>]
+modeOf_secretsInit() {
+    local recipient="${1:-}"
+    if [[ ! -e "$ssm_root/.sops.yaml" ]]; then
+        # the key `ssm init` set up for signing is a gpg fingerprint, it can decrypt as well
+        if [[ -z "$recipient" ]]; then
+            recipient="$(git -C "$ssm_root" config --get user.signingKey 2> /dev/null)"
+            recipient="${recipient//[[:space:]]/}"
+            if sopsRecipientKind "$recipient" > /dev/null; then
+                printLog "using the git signing key $recipient as the first recipient"
+            else
+                recipient="$(gum input --header "first recipient (gpg fingerprint or age public key)")" || exit 1
+            fi
+        fi
+        sopsRecipientKind "$recipient" > /dev/null || die "not a gpg fingerprint or an age public key: '$recipient'"
+    fi
+    secretsScaffold "$ssm_root" "$recipient" || exit 1
+
+    local ignore="$ssm_root/.gitignore" line
+    if [[ -f "$ignore" ]]; then
+        for line in "!/.sops.yaml" "!/$ssm_secrets_dir/"; do
+            fileLineEnsure "$ignore" "$line" || die "failed to update .gitignore"
+        done
+    else
+        printWarn "no root .gitignore, skipping"
+    fi
+    # shellcheck disable=SC2016
+    printLog 'add a secret with `ssm secrets edit <name>`, then commit .sops.yaml, .gitignore and '"$ssm_secrets_dir/"
+}
+
+# opens (or creates) a secret in the editor through sops and keeps it un-ignored
+# modeOf_secretsEdit <name>
+modeOf_secretsEdit() {
+    secretsAssertReady
+    secretNameAssert "${1:-}"
+    local name="$1" path="$ssm_secrets_dir/$1" is_new=1
+    if [[ -e "$path" ]]; then
+        is_new=0
+        # shellcheck disable=SC2016
+        secretIsEncrypted "$path" || die "$path isn't sops encrypted, encrypt it with \`sops encrypt --in-place $path\` first"
+    fi
+
+    # 200: nothing was changed
+    local rc=0
+    sops edit "$path" || rc=$?
+    if [[ ! -f "$path" ]]; then
+        printLog "nothing was saved"
+        return 0
+    fi
+    (( rc == 0 || rc == 200 )) || die "sops edit failed"
+    fileLineEnsure "$ssm_secrets_dir/.gitignore" "!/$name" || die "failed to update $ssm_secrets_dir/.gitignore"
+
+    if (( is_new )) && [[ -z "$(entriesRead "$name")" ]]; then
+        local selected="no" kind="" target=""
+        [[ "$name" == *.env ]] && selected="env"
+        kind="$(gum choose --limit 1 --header "what is $path to the sandbox?" --selected "$selected" \
+            "env" "file" "no")" || kind="no"
+        case "${kind%% *}" in
+            env) entriesSet "$name" env || die "failed to update .sops.yaml" ;;
+            file)
+                target="$(gum input --header "link it at (inside the project, empty for none)" --placeholder "eg. api/.aws/credentials")" || target=
+                [[ -n "$target" ]] && secretTargetAssert "$target"
+                entriesSet "$name" file "$target" || die "failed to update .sops.yaml"
+                ;;
+        esac
+    fi
+    printLog "saved $path, commit it. a running sandbox picks it up once it's entered again"
+}
+
+# modeOf_secretsExpose <name> <env|file> [<at>]
+modeOf_secretsExpose() {
+    secretsAssertReady
+    secretNameAssert "${1:-}"
+    [[ -f "$ssm_secrets_dir/$1" ]] || die "no such secret: $ssm_secrets_dir/$1"
+    secretKindAssert "${2:-}"
+    if [[ -n "${3:-}" ]]; then
+        [[ "$2" == file ]] || die "only a file is linked somewhere, an env has no path"
+        secretTargetAssert "$3"
+    fi
+    secretLinksDrop "$1" "$2"
+    entriesSet "$1" "$2" "${3:-}" || die "failed to update .sops.yaml"
+    if [[ "$2" == env ]]; then
+        printLog "the variables of $ssm_secrets_dir/$1 are exported in the sandbox from the next \`sbx-shell nix-develop\` on"
+    else
+        printLog "$ssm_secrets_dir/$1 is at /run/nyx-secrets/$1${3:+" and linked at $3"} in the sandbox from the next \`sbx-shell nix-develop\` on"
+    fi
+}
+
+# modeOf_secretsHide <name> [<env|file>]
+modeOf_secretsHide() {
+    secretsAssertReady
+    secretNameAssert "${1:-}"
+    [[ -z "${2:-}" ]] || secretKindAssert "$2"
+    [[ -n "$(entriesRead "$1")" ]] || die "$ssm_secrets_dir/$1 isn't listed in the _entries of .sops.yaml"
+    secretLinksDrop "$1" "${2:-}"
+    entriesDrop "$1" "${2:-}" || die "failed to update .sops.yaml"
+    local what="in the sandbox"
+    [[ -n "${2:-}" ]] && what="a sandbox $2"
+    printLog "$ssm_secrets_dir/$1 is no longer $what from the next entry on"
+}
+
+# modeOf_secretsRm <name>
+modeOf_secretsRm() {
+    secretsAssertReady
+    secretNameAssert "${1:-}"
+    local path="$ssm_secrets_dir/$1"
+    [[ -f "$path" ]] || die "no such secret: $path"
+    gum confirm --default=false "delete $path?" || return 0
+    rm -f -- "$path" || die "failed to delete $path"
+    fileLineDrop "$ssm_secrets_dir/.gitignore" "!/$1"
+    secretLinksDrop "$1"
+    entriesDrop "$1" || printWarn "failed to remove it from the _entries of .sops.yaml"
+    printLog "deleted $path. it's still in the history, rotate what it held if that matters"
+}
+
+modeOf_secretsList() {
+    secretsAssertReady
+    local -a files=()
+    mapfile -t files < <(secretsRead)
+    if (( ${#files[@]} == 0 )); then
+        # shellcheck disable=SC2016
+        printLog 'no secrets yet, add one with `ssm secrets edit <name>`'
+        return 0
+    fi
+    local file state sandbox kind target
+    printf '%-28s %-10s %s\n' "secret" "state" "sandbox"
+    for file in "${files[@]}"; do
+        state="PLAINTEXT"
+        secretIsEncrypted "$ssm_secrets_dir/$file" && state="encrypted"
+        sandbox=
+        while read -r kind target; do
+            sandbox+="${sandbox:+", "}$kind${target:+" at $target"}"
+        done < <(entriesRead "$file")
+        printf '%-28s %-10s %s\n' "$file" "$state" "${sandbox:-"-"}"
+    done
+}
+
+# re-encrypts every secret's data key for the recipients .sops.yaml lists now
+modeOf_secretsRekey() {
+    secretsAssertReady
+    local -a files=()
+    mapfile -t files < <(secretsRead)
+    local file rc=0
+    for file in "${files[@]}"; do
+        if ! secretIsEncrypted "$ssm_secrets_dir/$file"; then
+            printWarn "$ssm_secrets_dir/$file isn't sops encrypted, skipping"
+            continue
+        fi
+        sops updatekeys --yes "$ssm_secrets_dir/$file" || { printErr "failed to rekey $ssm_secrets_dir/$file"; rc=1; }
+    done
+    (( rc == 0 )) || exit 1
+    printLog "done. a removed recipient still knows what it could read, rotate those secrets"
+}
+
+# fails if anything in the secrets directory could be committed as plaintext. age encrypted
+# files (eg. a passphrase wrapped key) pass as well
+modeOf_secretsCheck() {
+    secretsAssertReady
+    local -a files=()
+    mapfile -t files < <(secretsRead)
+    local file path rc=0
+    for file in "${files[@]}"; do
+        path="$ssm_secrets_dir/$file"
+        secretIsEncrypted "$path" && continue
+        case "$(head -c 64 -- "$path" | head -n 1 | tr -d '\0')" in
+            "age-encryption.org/v1"|"-----BEGIN AGE ENCRYPTED FILE-----") continue ;;
+        esac
+        printErr "$path is not encrypted"
+        rc=1
+    done
+    while IFS= read -r file; do
+        [[ -z "$file" || -f "$ssm_root/$file" ]] || printWarn "the _entries of .sops.yaml list $file which doesn't exist"
+    done < <(yq -r '(._entries // []) | .[] | .file // ""' "$ssm_root/.sops.yaml" | sort -u)
+    (( rc == 0 )) || exit 1
+    printLog "every file in $ssm_secrets_dir/ is encrypted"
 }
 
 main "$@"

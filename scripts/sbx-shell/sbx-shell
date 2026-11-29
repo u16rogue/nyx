@@ -57,6 +57,18 @@ $prog_name [...args] <mode> [...mode args]
         then source .nyx-sbx/dev-hook.sh if present before starting the shell.
         in every mode, .nyx-sbx/share/ is mounted read-write if present; the
         rest of .nyx-sbx stays hidden.
+        the startup script is mounted at /run/nyx-sbx-init.
+        if .sops.yaml has an \`_entries\` list (sops ignores it), each entry
+        names a sops encrypted \`file\` of the project and what it is to the
+        sandbox: \`as: env\` exports its NAME=value lines into the shell,
+        \`as: file\` makes it a file, symlinked at \`at\` if given. paths are
+        relative to the project and without whitespace. after confirming,
+        each file is decrypted on the host (the keys never enter the
+        sandbox) and its plaintext is mounted read-only at
+        /run/nyx-secrets/<file name>, with NYX_SECRETS_DIR set to that
+        directory, so the tree never holds the plaintext. a secret that
+        can't be decrypted is skipped with a warning.
+        ex: \`_entries: [{ file: secrets/web.env, as: env }]\`
     gc
         garbage collect stale backlinks and unreferenced contexts. preserves
         contexts with missing backlink directories or inspection errors.
@@ -1225,6 +1237,188 @@ prepareDevEnvironment() {
     fi
 }
 
+# Project secrets
+# The project's secrets are sops files, `.sops.yaml` says who can decrypt them. Its `_entries` list
+# (ignored by sops) says what each one is to the sandbox:
+#     - file: secrets/web.env        - file: secrets/aws_credentials
+#       as: env                        as: file
+#                                      at: api/.aws/credentials
+# It is only ever read as data. Each listed file is decrypted here on the host, where the keys
+# are, and only the plaintext crosses: it's held by a descriptor to an already unlinked file in a
+# memory backed directory and bound read-only at /run/nyx-secrets/<file name>. What an entry does
+# with it happens inside the sandbox, through the returned script: `env` exports its NAME=value
+# lines, `file` links it at `at`, so the project tree only ever holds a pointer.
+# Malformed entries are an error, a secret that can't be decrypted only a warning.
+secretMountsPrepare() {
+    local config="$1"
+    local -n secret_bwrap_args="$2" secret_init_script="$3"
+    secret_init_script=
+    if [[ -L "$config" || ! -f "$config" || ! -r "$config" ]]; then
+        printWarn "sops config isn't a readable, non-symlink file, entering without the project secrets: $config"
+        return 0
+    fi
+    # Without yq there is no telling whether anything is listed.
+    if ! command -v yq &> /dev/null; then
+        printWarn "yq is unavailable, entering without the project secrets"
+        return 0
+    fi
+
+    local entries_tag entries separator=$'\x1f'
+    # shellcheck disable=SC2016
+    if ! entries_tag="$(yq -r '._entries | tag' "$config")" \
+        || ! entries="$(SEP="$separator" yq -r '(._entries // []) | .[] | [.file // "", .as // "", .at // ""] | join(strenv(SEP))' "$config")";
+    then
+        printErr "failed to read _entries from $config"
+        return 1
+    fi
+    [[ "$entries_tag" == '!!null' ]] && return 0
+    if [[ "$entries_tag" != '!!seq' ]]; then
+        printErr "_entries in $config must be a list"
+        return 1
+    fi
+
+    # Parallel per entry, `files` maps each distinct file to its name under /run/nyx-secrets.
+    local -a entry_files=() entry_kinds=() entry_targets=()
+    local -A files=() seen_names=()
+    local entry file kind target fields name resolved
+    while IFS= read -r entry; do
+        [[ -z "$entry" ]] && continue
+        fields="${entry//[^$separator]/}"
+        IFS="$separator" read -r file kind target <<< "$entry"
+        if (( ${#fields} != 2 )) || [[ -z "$file" || "$file" =~ [[:space:]] || "$target" =~ [[:space:]] ]]; then
+            printErr "$config: an entry of _entries needs a 'file', paths can't contain whitespace"
+            return 1
+        fi
+        if [[ "$kind" != env && "$kind" != file ]]; then
+            printErr "$config: 'as' of $file must be env or file"
+            return 1
+        fi
+        if [[ "$kind" == env && -n "$target" ]]; then
+            printErr "$config: 'at' of $file only applies to 'as: file'"
+            return 1
+        fi
+        for resolved in "$file" ${target:+"$target"}; do
+            if [[ "$resolved" == /* || "$resolved" == -* || "/$resolved/" == */../* ]]; then
+                printErr "$config: must be a path inside the project: $resolved"
+                return 1
+            fi
+        done
+        if [[ "$target" == "$ctxlink_marker_name" || "$target" == "$ctxlink_marker_name/"* ]]; then
+            printErr "$config: 'at' of $file can't be inside $ctxlink_marker_name"
+            return 1
+        fi
+        if [[ -z "${files[$file]:-}" ]]; then
+            name="${file##*/}"
+            if [[ -n "${seen_names[$name]:-}" ]]; then
+                printErr "$config: $file and ${seen_names[$name]} would both be /run/nyx-secrets/$name"
+                return 1
+            fi
+            if [[ ! -e "$PWD/$file" ]]; then
+                printWarn "secret doesn't exist, skipping: $file"
+                continue
+            fi
+            if ! resolved="$(realpath -e -- "$PWD/$file")" || [[ "$resolved" != "$PWD/"* || ! -f "$resolved" || ! -r "$resolved" ]]; then
+                printErr "$config: must be a readable file inside the project: $file"
+                return 1
+            fi
+            seen_names["$name"]="$file"
+            files["$file"]="$name"
+        fi
+        entry_files+=("$file")
+        entry_kinds+=("$kind")
+        entry_targets+=("$target")
+    done <<< "$entries"
+    (( ${#entry_files[@]} )) || return 0
+
+    # Nothing below is fatal, the sandbox is entered without the secrets instead.
+    if ! command -v sops &> /dev/null; then
+        printWarn "sops is unavailable, entering without the project secrets"
+        return 0
+    fi
+    if [[ ! -t 0 || ! -t 2 ]]; then
+        printWarn "not a terminal, entering without the project secrets"
+        return 0
+    fi
+    local i
+    printLog "secrets listed in $config:"
+    for i in "${!entry_files[@]}"; do
+        printf '    %-4s %s%s\n' "${entry_kinds[i]}" "${entry_files[i]}" "${entry_targets[i]:+" -> ${entry_targets[i]}"}" >&2
+    done
+    local answer
+    read -rp "decrypt them into the sandbox? [y/*]: " answer
+    if [[ "$answer" != y ]]; then
+        printLog "entering without the project secrets"
+        return 0
+    fi
+
+    # The plaintext only ever touches memory.
+    local candidate stage_dir=
+    for candidate in "${XDG_RUNTIME_DIR:-}" /dev/shm; do
+        if [[ -n "$candidate" && -d "$candidate" && -w "$candidate" && "$(stat -f -c %T -- "$candidate" 2> /dev/null)" =~ ^(tmpfs|ramfs)$ ]]; then
+            stage_dir="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$stage_dir" ]]; then
+        printWarn "no memory backed directory (XDG_RUNTIME_DIR, /dev/shm) to decrypt into, entering without the project secrets"
+        return 0
+    fi
+
+    local plain secret_fd
+    local -A mounted=()
+    for file in "${!files[@]}"; do
+        if ! plain="$(mktemp -- "$stage_dir/nyx-sbx-secret.XXXXXX")"; then
+            printWarn "failed to create a temporary file, skipping: $file"
+            continue
+        fi
+        # Open, then unlink: the descriptor is all that's left of it.
+        if sops --decrypt "$file" > "$plain" && exec {secret_fd}< "$plain"; then
+            secret_bwrap_args+=(--perms 0400 --ro-bind-data "$secret_fd" "/run/nyx-secrets/${files[$file]}")
+            mounted["$file"]=1
+        else
+            printWarn "couldn't decrypt, skipping: $file"
+        fi
+        rm -f -- "$plain"
+    done
+    (( ${#mounted[@]} )) || return 0
+    secret_bwrap_args+=(--setenv NYX_SECRETS_DIR /run/nyx-secrets)
+    printLog "decrypted ${#mounted[@]} secret(s) into /run/nyx-secrets"
+
+    for i in "${!entry_files[@]}"; do
+        [[ -n "${mounted[${entry_files[i]}]:-}" ]] || continue
+        plain="/run/nyx-secrets/${files[${entry_files[i]}]}"
+        if [[ "${entry_kinds[i]}" == env ]]; then
+            printf -v secret_init_script '%snyxSecretExport %q\n' "$secret_init_script" "$plain"
+        elif [[ -n "${entry_targets[i]}" ]]; then
+            printf -v secret_init_script '%snyxSecretLink %q %q\n' "$secret_init_script" "$plain" "$PWD/${entry_targets[i]}"
+        fi
+    done
+    # Runs inside the sandbox. The values are exported from the mounted file there, as arguments
+    # they'd be in the host's process list and in the enter script. Lines are taken literally as
+    # NAME=value. Only a missing path or a previous secret link is (re)placed by a link.
+    # shellcheck disable=SC2016
+    [[ -n "$secret_init_script" ]] && secret_init_script='nyxSecretExport() {
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] && export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"
+    done < "$1"
+}
+nyxSecretLink() {
+    if [[ -L "$2" ]]; then
+        if [[ "$(readlink -- "$2")" != /run/nyx-secrets/* ]]; then
+            echo "[warn] $2 is a symlink to something else, not linking the secret" >&2
+            return 0
+        fi
+    elif [[ -e "$2" ]]; then
+        echo "[warn] $2 exists and is not a secret link, not linking the secret" >&2
+        return 0
+    fi
+    ln -sfn -- "$1" "$2" || echo "[warn] failed to link the secret at $2" >&2
+}
+'"$secret_init_script"'unset -f nyxSecretExport nyxSecretLink'
+    return 0
+}
+
 # enter mode (default)
 modeOf_enter() {
     # Nix-develop mode and fragment selection
@@ -1458,8 +1652,9 @@ $id_gn:x:$id_g:"
         # Build and expose the devshell startup script
         # One script, sourced inside the sandbox: the Nix environment (which
         # runs the flake shellHook and sets SHELL to bash), then the host's
-        # SHELL, fragment and shell args as quoted literals, then it sources
-        # the read-only project hook, so the hook sees the restored values.
+        # SHELL, fragment and shell args as quoted literals, then
+        # what the project's secrets are exported and linked as, then it sources
+        # the read-only project hook, so the hook sees all of it.
         local startup startup_fd
         prepareDevEnvironment "$context_path" "$develop_fragment" startup || exit 1
         # NIX_FRAGMENT expands in the sandbox, after the flake's shellHook.
@@ -1467,12 +1662,20 @@ $id_gn:x:$id_g:"
         printf -v startup '%s\nexport SHELL=%q\n[[ -n "${NIX_FRAGMENT:-}" ]] || export NIX_FRAGMENT=%q\nset --' \
             "$startup" "$SHELL" "$develop_fragment"
         (( ${#shell_args[@]} > 0 )) && printf -v startup '%s%s' "$startup" "$(printf ' %q' "${shell_args[@]}")"
+        # Decrypt what the project's sops config lists for the sandbox on the host,
+        # after the devshell built so a failed build doesn't cost a passphrase.
+        # The exports and links come before the hook, it may exec.
+        if [[ -e "$PWD/.sops.yaml" || -L "$PWD/.sops.yaml" ]]; then
+            local secret_init
+            secretMountsPrepare "$PWD/.sops.yaml" args_for_bwrap secret_init || exit 1
+            [[ -n "$secret_init" ]] && printf -v startup '%s\n%s' "$startup" "$secret_init"
+        fi
         # Validated and bound above; the hook's own path keeps its errors legible.
         [[ -f "$dev_hook" ]] && printf -v startup '%s\nsource %q' "$startup" "$dev_hook"
         # A private descriptor avoids shared startup files racing between
         # simultaneous entries and keeps context metadata outside the sandbox.
         exec {startup_fd}<<< "$startup"
-        args_for_bwrap+=(--ro-bind-data "$startup_fd" /run/nyx-dev-environment)
+        args_for_bwrap+=(--ro-bind-data "$startup_fd" /run/nyx-sbx-init)
 
         # In-sandbox devshell startup stub
         # The startup fragment expands only after entering the sandbox.
@@ -1483,7 +1686,7 @@ $id_gn:x:$id_g:"
                 echo "[err] flake.nix is not visible in the sandbox; register the project with madd" >&2
                 exit 1
             fi
-            source /run/nyx-dev-environment || exit $?
+            source /run/nyx-sbx-init || exit $?
             exec "$SHELL" "${sbx_shell_args[@]}"
         ' "$prog_name nix-develop" "${shell_args[@]}")
     fi

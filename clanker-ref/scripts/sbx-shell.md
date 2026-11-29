@@ -28,10 +28,25 @@ Bubblewrap sandbox with persistent per-context state. Everything is in `scripts/
 
 - Needs `flake.nix` in `$PWD` and an existing project or ancestor mount. It reports an error rather than registering a mount.
 - GC roots are at `<context>/refs/<directory-id>/nix-develop/<fragment-id>/devshell`, so they go away with the backlink. gc also prunes generations older than the current one.
-- Order inside the sandbox: source the dev environment (runs the flake `shellHook`), restore `SHELL`, default `NIX_FRAGMENT`, source `.nyx-sbx/dev-hook.sh`, exec the shell. A failing hook aborts entry. Hooks get the shell args.
+- Order inside the sandbox, all of it one script mounted at `/run/nyx-sbx-init` (was `/run/nyx-dev-environment`): source the dev environment (runs the flake `shellHook`), restore `SHELL`, default `NIX_FRAGMENT`, export and link the secrets, source `.nyx-sbx/dev-hook.sh`. Then the stub execs the shell. A failing hook aborts entry. Hooks get the shell args.
 - Extra packages come from a flake devshell fragment. A `packages.list` mechanism existed once and is gone.
 - The hook templates (`templates/dev/.nyx-sbx/dev-hook.sh`, `templates/ssm/.ssm/.nyx-sbx/dev-hook.sh`) start Zellij with `.nyx-sbx/share/zellij.kdl` when there are no shell args.
 - `scripts/nix-develop/nix-develop` execs `sbx-shell nix-develop` and falls back to plain `nix develop`.
+
+## Secrets
+
+For projects, not for nyx itself (that is ragenix in `nixos/`). The store is plain sops in the project (`.sops.yaml`, `secrets/`), sbx-shell only consumes it. See [templates/ssm-secrets.md](../templates/ssm-secrets.md) for the project side.
+
+- What enters the sandbox is the `_entries` list in the project's `.sops.yaml`: `file`, `as: env|file`, optional `at`. sops ignores unknown top level keys (checked with 3.13: encrypt, decrypt, edit, updatekeys). The user wanted the metadata next to the recipients instead of a separate manifest (`.nyx-sbx/secrets` existed for one iteration and is gone), and picked `_entries` over a `nyx:` key. `$entries` was dropped for the quoting it needs in shell and yq.
+- sbx-shell does all of it, read as data with `yq` (yq-go, a runtime input). Rejected: the dev-hook (runs inside, no keys, per project copies drift) and a project script (sbx-shell would run project code unsandboxed on the host on every entry).
+- Only `nix-develop` decrypts (`secretMountsPrepare`), on the host after the devshell built, after a prompt that lists the entries and needs a tty. Without a tty, without sops or yq, or on a declined prompt the sandbox is entered without secrets. Malformed entries are fatal, a failed decrypt is a warning.
+- Plaintext path: `sops --decrypt` into a temp file in a tmpfs (`XDG_RUNTIME_DIR`, else `/dev/shm`, the filesystem type is checked), open a descriptor, unlink, `--ro-bind-data` at `/run/nyx-secrets/<basename>`. Each distinct file once, however many entries use it. Nothing is reachable by path on the host afterwards. The user chose this over a refreshable bound directory, so a changed secret needs a re-entry.
+- `env` values are exported inside the sandbox from the mounted file by the init script, never passed with `--setenv`: bwrap's arguments are in the host's process list and in `<context>/enter` on disk. Lines are taken literally as `NAME=value`, so `as: env` wants a dotenv file.
+- Links are created inside the sandbox by the init script, not on the host, so covers and overlays apply. They point at `/run/nyx-secrets/...`, so the tree and version control only ever hold a pointer. Binding the plaintext at the project path was rejected: jj inside would snapshot it once un-ignored. An existing file or a foreign symlink is never replaced. The link itself is in the rw bound project, so it shows on the host, dangling.
+- The keys never enter: `--clearenv` drops `SOPS_AGE_KEY*` and there is no gpg inside. Secrets are edited on the host.
+- yq quirks the parser works around: an empty list prints one blank line, a non list `_entries` prints nothing and exits 0 (hence the `tag` check), fields are joined with `\x1f` because bash collapses empty tab separated fields.
+- Bash trap that cost a debug round: a nameref parameter resolves to a same named local of the function. `secretMountsPrepare` keeps its locals distinct from the caller's `secret_init`, keep it that way.
+- Testing works from inside a sandbox: build the package (`callPackage scripts/sbx-shell/package.nix`), point `NYX_SBX_SHELL_DIR` at a temp directory, unset `NYX_SBX_ID`, `init` and `madd . rw .` a temp project with a minimal flake, and drive the prompt through `script -qec` (util-linux) for the tty. Age keys via `SOPS_AGE_KEY_FILE` stand in for gpg. Scripts passed after `--` must live inside the mounted project.
 
 ## Session bus
 
