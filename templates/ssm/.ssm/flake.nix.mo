@@ -66,10 +66,7 @@
                     packages = with pkgs; [ nil bash-language-server shellcheck lua-language-server sops age ];
                     shellHook = /*bash*/ ''
                         export NIX_FRAGMENT="{{.}}"
-                        if [ -f "$PWD/.jj.toml" ]; then
-                            export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj.toml"
-                        fi
-                        export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj/local.toml"
+                        export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj.toml:$PWD/.jj/local.toml"
                     '';
                 };
             {{/flake_devshell_frags}}
@@ -107,11 +104,7 @@
                 packages = with pkgs; [ git jujutsu nil bash-language-server shellcheck lua-language-server sops age ];
                 shellHook = /*bash*/ ''
                     export NIX_FRAGMENT="{{.}}"
-                    if [ -f "$PWD/.jj.toml" ]; then
-                        export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj.toml"
-                    fi
-                    # per-clone config (identity, signing), untracked. jj keeps its own repo config in $HOME, which a sandbox loses with its context. a missing file is fine
-                    export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj/local.toml"
+                    export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj.toml:$PWD/.jj/local.toml"
                 '';
             };
         {{/flake_devshell_frags}}

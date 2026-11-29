@@ -12,7 +12,8 @@ The devshell `shellHook` (root `flake.nix`, `templates/ssm/.ssm/flake.nix.mo`) a
 
 - They are user layer config. Whatever is left in the real repo config overrides `.jj/local.toml`.
 - Only inside the devshell. `jj-push` builds its own config and reads the four identity keys as plain values.
-- jj ignores a `JJ_CONFIG` path that doesn't exist, even with a missing parent directory. That is why the hook adds `.jj/local.toml` unconditionally: a repo initialised after entering still gets it.
+- jj ignores a `JJ_CONFIG` path that doesn't exist, even with a missing parent directory. That is why the hook is one line that adds both files without checking for them: a repo initialised after entering still gets them.
+- `ssm sync` leaves a project's `flake.nix` alone, so a change to the hook in `flake.nix.mo` only reaches existing projects through a one off script (they were in `.nyx-sbx/share`, untracked).
 - `jj config set --user` can't pick a file when `JJ_CONFIG` has several. With `JJ_CONFIG` set to the one file it writes there and creates it, `ssm init` does that.
 
 ## jj behaviors found on the way (0.47)
