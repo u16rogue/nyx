@@ -3,7 +3,9 @@
 !/.gitignore
 !/package.nix
 !/init.lua
+!/snippets.json
 !/lua/
+!/lua/snippets.lua
 !/lua/statusline.lua
 !/lua/restore_buffers.lua
 !/lua/draw/

@@ -252,6 +252,9 @@ map('n', '<leader>d', function() require('draw').toggle() end, 'Toggle draw mode
 vim.api.nvim_create_user_command('Draw', function() require('draw').toggle() end, { desc = 'Toggle draw mode' })
 
 -- [[ Completion + snippets ]]
+-- snippets.json has comments, as jsonc neither the grammar nor jsonls flag them
+vim.filetype.add({ filename = { ['snippets.json'] = 'jsonc' } })
+vim.treesitter.language.register('json', 'jsonc')
 require('blink.cmp').setup({
     keymap = {
         preset = 'none',
@@ -272,8 +275,8 @@ require('blink.cmp').setup({
     sources = {
         default = { 'lsp', 'path', 'snippets', 'buffer' },
         providers = {
-            snippets = { opts = { search_paths =
-                vim.fs.find('.nvim/snippets', { upward = true, type = 'directory', path = vim.fn.getcwd() }) } },
+            -- the common snippets.json of this config and the project's, see lua/snippets.lua
+            snippets = { opts = { search_paths = { require('snippets').dirBuild() } } },
         },
     },
     fuzzy = { prebuilt_binaries = { download = false } },

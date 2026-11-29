@@ -23,7 +23,7 @@
         src = inputs.${name};
     }) [];
     luaRcContent = ''
-        vim.opt.runtimepath:prepend("${lib.fileset.toSource { root = ./.; fileset = ./lua; }}")
+        vim.opt.runtimepath:prepend("${lib.fileset.toSource { root = ./.; fileset = lib.fileset.unions [ ./lua ./snippets.json ]; }}")
         vim.opt.runtimepath:append("${vimPlugins.nvim-treesitter}/runtime")
     '' + builtins.readFile ./init.lua;
     # Telescope's finders, appended to PATH so a devshell's copy wins. No language servers:

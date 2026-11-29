@@ -23,7 +23,7 @@ ssm_default_flake="github:u16rogue/nyx"
 # the root files `init` creates from .ssm that `sync` keeps up to date, as paths in .ssm. a directory
 # stands for every file below it, `.mo` files are rendered and lose the extension. flake.nix and the
 # subprojects aren't here: they're rendered from answers that aren't kept and are the project's own
-ssm_sync_entries=("AGENTS.md" ".jj.toml" ".gitignore.mo" ".ignore.mo" ".nvim.lua.mo" ".nvim" ".nyx-sbx" "scripts")
+ssm_sync_entries=("AGENTS.md" ".jj.toml" ".gitignore.mo" ".ignore.mo" ".nvim.lua.mo" ".nyx-sbx" "scripts")
 # where the sops encrypted secrets go, see the `secrets (sops)` block
 ssm_secrets_dir="secrets"
 
@@ -64,7 +64,7 @@ templates are taken from where the ssm script is: the project's own .ssm
         written into ./init like \`init\` does.
     sync [-y]
         bring the project's copies of the template's root files (AGENTS.md,
-        .jj.toml, .gitignore, .ignore, .nvim.lua, .nvim, .nyx-sbx, scripts)
+        .jj.toml, .gitignore, .ignore, .nvim.lua, .nyx-sbx, scripts)
         up to date with the template. a file that differs is shown as a
         diff and replaced once confirmed, -y replaces without asking.
         .gitignore and .ignore only get the template's missing lines added.
@@ -1244,10 +1244,13 @@ modeOf_init() {
     printLog "creating sandbox config .nyx-sbx"
     renderTree "$ssm_dir/.nyx-sbx" ".nyx-sbx" || die "failed to create .nyx-sbx"
 
-    # the neovim project config (.nvim.lua, .nvim/snippets) goes into the project root
-    printLog "creating editor config .nvim.lua, .nvim"
+    # the neovim project config goes into the project root. snippets.json only holds the project's
+    # own snippets (the common ones ship with the editor), so it's the project's from here on and
+    # not a sync entry: an existing one is kept and `sync` never replaces it
+    printLog "creating editor config .nvim.lua, snippets.json"
     mo "$ssm_dir/.nvim.lua.mo" > "$ssm_stage/.nvim.lua" || die "failed to create .nvim.lua"
-    renderTree "$ssm_dir/.nvim" ".nvim" || die "failed to create .nvim"
+    { cp -- "$ssm_dir/snippets.json" "$ssm_stage/snippets.json" && chmod u+w -- "$ssm_stage/snippets.json"; } \
+        || die "failed to create snippets.json"
 
     # helper scripts (eg. rclone-serve) go into the project's scripts/, the ignores come from scripts/.gitignore.mo
     if [[ -d "$ssm_dir/scripts" ]]; then
@@ -1277,7 +1280,7 @@ modeOf_init() {
 
     # flakes only see files tracked by git
     # also tracks the editor config and .ignore
-    local -a tracked=(".gitignore" ".ignore" "flake.nix" ".nyx-sbx" ".nvim.lua" ".nvim" "${subprojects[@]}")
+    local -a tracked=(".gitignore" ".ignore" "flake.nix" ".nyx-sbx" ".nvim.lua" "snippets.json" "${subprojects[@]}")
     (( has_secrets )) && tracked+=(".sops.yaml" "$ssm_secrets_dir")
     # track the copied agent instructions
     [[ -f "$ssm_stage/AGENTS.md" || -f "$ssm_root/AGENTS.md" ]] && tracked+=("AGENTS.md")

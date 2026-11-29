@@ -1,5 +1,5 @@
 {{! the project's neovim config, rendered into the project root by `ssm init` }}
--- snippets: .nvim/snippets/<filetype>.json (VS Code format)
+-- snippets: snippets.json next to this file, keyed by filetype (see the comments in it)
 vim.lsp.config('roc_ls', { cmd = { 'roc', 'experimental-lsp' }, root_markers = { 'main.roc', '.git' } })
 vim.lsp.config('lua_ls', { settings = { Lua = {
     runtime = { version = 'LuaJIT' },

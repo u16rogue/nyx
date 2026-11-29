@@ -1,0 +1,17 @@
+// this project's snippets, on top of the ones the editor already has. neovim reads the nearest
+// snippets.json at or above the directory it was started in, once at startup.
+// keyed by filetype, "all" applies to every filetype:
+//   {
+//       "zig": {
+//           "<name>": {
+//               "prefix": "<what is typed>",              // a list for more than one trigger
+//               "body": "std.debug.print(\"$1\", .{$2});", // a list for one entry per line
+//               "description": "<optional>"
+//           }
+//       },
+//       "all": {}
+//   }
+// the body is an LSP snippet: $1 $2 tabstops, ${1:placeholder}, $0 where the cursor ends up, a
+// literal $ is written as \\$
+{
+}

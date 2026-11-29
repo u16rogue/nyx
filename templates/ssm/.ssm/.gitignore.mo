@@ -21,9 +21,7 @@
 
 !/.ignore
 !/.nvim.lua
-!/.nvim/
-!/.nvim/snippets/
-!/.nvim/snippets/*.json
+!/snippets.json
 
 {{#subprojects}}
 !/{{.}}/

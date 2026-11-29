@@ -1,0 +1,55 @@
+// the snippets every project gets, see lua/snippets.lua. a project adds its own in a snippets.json
+// of the same shape at its root:
+//   { "<filetype>": { "<name>": { "prefix": "<trigger>", "body": "<text>" | ["<line>", ...], "description": "<optional>" } } }
+// "all" as the filetype applies everywhere. the body is an LSP snippet ($1, ${1:placeholder}, $0)
+{
+    "cpp": {
+        "try": {
+            "prefix": "try",
+            "body": [
+                "try {",
+                "\t$1",
+                "} catch (const std::exception & ex) {",
+                "}"
+            ]
+        }
+    },
+    "svelte": {
+        "import-app-path": {
+            "prefix": "import-app-path",
+            "body": "import * as app_paths from \"\\$app/paths\";"
+        }
+    },
+    "teal": {
+        "record": {
+            "prefix": "record",
+            "body": "local record ${1:Name}\n\t$0\nend"
+        },
+        "module": {
+            "prefix": "module",
+            "body": "local record ${1:M}\nend\n\n$0\n\nreturn ${1:M}"
+        }
+    },
+    "typescript": {
+        "try": {
+            "prefix": "try",
+            "body": [
+                "try {",
+                "\t$1",
+                "} catch (ex) {",
+                "\tconsole.error(ex);",
+                "}"
+            ]
+        }
+    },
+    "zig": {
+        "Allocator": {
+            "prefix": "Allocator",
+            "body": "std.mem.Allocator"
+        },
+        "assert": {
+            "prefix": "assert",
+            "body": "std.debug.assert($1);"
+        }
+    }
+}
