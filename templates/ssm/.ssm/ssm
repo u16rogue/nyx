@@ -5,8 +5,12 @@
 
 set -o pipefail
 
-ssm_dir="$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")")"
-ssm_root="$(dirname -- "$ssm_dir")"
+# the templates come from where this script really is, the project is the working directory. that
+# way an `ssm` in PATH (a symlink or a launcher into a nyx checkout) serves every project without
+# each one carrying a copy, and a project that has its own .ssm still works through `.ssm/ssm`.
+# the script itself is resolved, not its directory, a symlink to it sits in an unrelated one
+ssm_dir="$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")"
+ssm_root="$PWD"
 # the generated run script replaces the bootstrap `init`, the stage is created per run.
 # .ssm may be tracked or read only so everything temporary goes into the (ignored) .ssm-stage in the
 # project root, which also keeps the final moves on the same filesystem
@@ -43,6 +47,9 @@ modeOf_help() {
 "--------------------------------------------------------------------------------
 ssm <mode>
 --------------------------------------------------------------------------------
+the project is the working directory, run it from the project's root. the
+templates are taken from where the ssm script is: the project's own .ssm
+(\`.ssm/ssm\`) or wherever the \`ssm\` in PATH leads to.
 <mode>:
     init
         initialize the project. the files are rendered and the remaining
@@ -56,10 +63,10 @@ ssm <mode>
     sync [-y]
         bring the project's copies of the template's root files (AGENTS.md,
         .jj.toml, .gitignore, .ignore, .nvim.lua, .nvim, .nyx-sbx, scripts)
-        up to date with .ssm. a file that differs is shown as a diff and
-        replaced once confirmed, -y replaces without asking. .gitignore and
-        .ignore only get the template's missing lines added. flake.nix and
-        the subprojects are left alone.
+        up to date with the template. a file that differs is shown as a
+        diff and replaced once confirmed, -y replaces without asking.
+        .gitignore and .ignore only get the template's missing lines added.
+        flake.nix and the subprojects are left alone.
         ! todo !
         re-render missing _meta files, re-pick the zellij panes and re-apply
         the sandbox mounts/covers.
@@ -67,9 +74,11 @@ ssm <mode>
         ! todo !
         pin the flake's nixpkgs to the host's nixpkgs revision.
     update [<flake ref>] [-y]
-        replace .ssm with the latest template from the nyx repo, then
-        \`sync\`. the template is taken from <flake ref>, NYX_SSM_FLAKE or
-        github:u16rogue/nyx (a local checkout works too).
+        replace the project's .ssm with the latest template from the nyx
+        repo, then \`sync\`. the template is taken from <flake ref>,
+        NYX_SSM_FLAKE or github:u16rogue/nyx (a local checkout works too).
+        an ssm that isn't the project's .ssm/ssm has nothing to replace
+        and only does the \`sync\`.
     help
         show this message.
 --------------------------------------------------------------------------------"
@@ -155,8 +164,6 @@ main() {
     if ! command -v "sbx-shell" &> /dev/null; then
         printWarn "sbx-shell is unavailable. setting up sbx-shell project files will be available but constructing the sandbox itself will not."
     fi
-
-    cd -- "$ssm_root" || die "couldn't enter $ssm_root"
 
     # sourced so mo can see arrays and non exported variables
     # shellcheck disable=SC1090
@@ -1015,6 +1022,13 @@ modeOf_init() {
     local -A d
     local -A d_meta # has the same keys as d(ata) but it just contains "messages"
 
+    # flake.nix and .gitignore are replaced, with an ssm from PATH nothing ties this to a fresh directory
+    if [[ -e "$ssm_root/flake.nix" ]] \
+        && ! gum confirm --default=false "$ssm_root already has a flake.nix, init replaces it and .gitignore. continue?";
+    then
+        exit 0
+    fi
+
     d["project_name"]="$(basename "$PWD")"
     d["project_description"]="ssm initialized '${d["project_name"]:-"<err>"}' project"
     d["sandbox_id"]="${d["project_name"]//[^A-Za-z0-9_-]/-}"
@@ -1271,6 +1285,13 @@ modeOf_update() {
     if (( $# )) && [[ "$1" != -* ]]; then
         ref="$1"
         shift
+    fi
+    # only the project's own copy is replaceable. anything else is the template itself (eg. a nyx
+    # checkout reached through PATH) which is already what `sync` reads, moving it away would
+    # take it out of that checkout
+    if [[ "$ssm_dir" != "$(realpath -- "$ssm_root")/.ssm" ]]; then
+        printLog "this ssm isn't the project's .ssm ($ssm_dir), nothing to replace"
+        exec bash "$ssm_dir/ssm" sync "$@"
     fi
     [[ -w "$ssm_dir" && -w "$ssm_root" ]] || die ".ssm can't be replaced, it or the project root is read only"
 
