@@ -1,4 +1,4 @@
-# overrides/neovim: `:jj show` and `:jj squash`
+# overrides/neovim: `:jj show`, `:jj squash` and `:jj who`
 
 `overrides/neovim/lua/jj/show.lua`. `lua/jj/init.lua` only has the `:Jj` dispatch, the completion and what the subcommands share (`run`, `errorNotify`), a subcommand is a module of its own. The command is registered in the override's `init.lua`. A read only review of changes in its own tab: file panel, before, after. The user reviews with `jj show`, this is the same thing for changes too large to read as one stream.
 
@@ -10,7 +10,7 @@
 - jj writes the trees itself. `jj diff -r <commit> --tool` with an inline `merge-tools` config whose program is `cp -r $left $right <dir>`. That gives exactly what `jj show` compares: a merge is diffed against its auto-merged parents, a rename's source is in `left`. `jj file show -r <rev>-` per file was rejected, it is wrong for merges.
 - The file list comes from the `diff.files()` template in the same `jj log` that reads the commits, not from `--summary`. The summary prints renames as `{a => b}` with shared path parts factored out, which is ambiguous to parse.
 - The `all` group is `jj diff -r 'id|id|...'` over the shown commits, jj's own squashed view of a stack. jj refuses a set with gaps or more than one head, that failure is the test for "is one stack" and the group is silently left out. Its file list uses `jj diff -T` (keywords `status`, `source`, `target`, there is no `status()` function there, unlike `diff.files()` in a commit template).
-- Who is `jj file annotate` at the after side's commit, shown only on lines whose commit is one of the group's own. So "changed line" is jj's attribution, not Neovim's diff, the two can disagree by a line around moved text. It is virtual text, not a column, so the panes keep their width and stay aligned.
+- Who in the review is `jj file annotate` at the after side's commit, shown only on lines whose commit is one of the group's own. So "changed line" is jj's attribution, not Neovim's diff, the two can disagree by a line around moved text. It is virtual text, not a column, so the panes keep their width and stay aligned.
 - Only the first `jj log` snapshots the working copy. Everything after runs with `--ignore-working-copy` and by commit id, so the parallel `jj diff` jobs don't fight over the lock or see a newer `@`.
 - Diff buffers are unlisted scratch buffers named `jj://<change>/<path>`. `buftype=nofile` is what keeps LSP and gitsigns off them, the filetype is still set so tree-sitter highlights.
 - `showtabline` is 0 while the review tab is current, otherwise bufferline offers the session's buffers inside it. It is restored on `TabEnter` and on close.
@@ -28,6 +28,14 @@
 - A modified buffer is an error, not written for the user. jj reads the disk.
 - `selectionApply` works on raw bytes split after each `\n`, so CRLF and a missing final newline survive. Hunks come from `vim.text.diff` with `linematch`, which is what lets a part of a block move. On tiny inputs linematch pairs lines oddly, real code is fine.
 - A cmdline abbreviation with `|` in its expression is cut there and expands to nothing, silently. The `:jj` pattern uses a character class for the range prefix for that reason.
+
+## `:jj who`
+
+`overrides/neovim/lua/jj/who.lua`. Toggles who wrote each line on the current buffer, every line, like the `jj who` alias. It also owns the annotate template and the marks, `show.lua` draws its who through `linesRead` and `marksSet` with the review's commit ids as the filter.
+
+- It annotates `@` from the disk, so an unsaved buffer is an error, same as squash. While on it reloads on `BufWritePost`. Between saves the marks are extmarks and just move with the text, new lines have none.
+- The rows are tinted (`line_hl_group`), the name's colour faded into the background, because a right aligned name alone is hard to tie to its line. The colour is who, the two strengths only separate neighbouring runs. Keep the clanker strengths clearly above the others: with them close, a weak yellow and a strong neutral row look the same. The review passes no `rows`, its lines already carry the diff backgrounds.
+- The state is per buffer and module local (`shown`), not a buffer variable, so it doesn't end up in a session file.
 
 ## Testing
 

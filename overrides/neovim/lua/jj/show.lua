@@ -3,7 +3,8 @@
 -- The before and after trees are written out by jj itself (`jj diff --tool`), so what is compared
 -- is exactly what `jj show` compares, merges and renames included.
 
-local jj = require('jj')
+local jj  = require('jj')
+local who = require('jj.who')
 
 local M = {}
 
@@ -13,7 +14,6 @@ local diff_jobs_max = 8
 local list_width    = { min = 26, max = 46 }
 
 local ns     = vim.api.nvim_create_namespace('jj_review')
-local who_ns = vim.api.nvim_create_namespace('jj_review_who')
 local group = vim.api.nvim_create_augroup('jj_review', { clear = true })
 
 local state         -- the open review, nil when there is none
@@ -33,14 +33,6 @@ local commit_template = table.concat({
 }, ' ++ "\\x1f" ++ ') .. ' ++ "\\x1e"'
 
 local file_template = 'status ++ "\\x1d" ++ source.path() ++ "\\x1d" ++ target.path() ++ "\\x1c"'
-
--- one line per line of the file: change, commit, whether a clanker wrote it, who (as `jj who` has it)
-local who_template = table.concat({
-    'commit.change_id().shortest(8)', 'commit.commit_id()',
-    'if(commit.trailers().any(|t| t.key() == "Assisted-by"), '
-        .. '"1\\x1f" ++ commit.trailers().filter(|t| t.key() == "Assisted-by").map(|t| t.value()).join(", "), '
-        .. '"0\\x1f" ++ commit.author().name())',
-}, ' ++ "\\x1f" ++ ') .. ' ++ "\\n"'
 
 local status_letters = { added = 'A', modified = 'M', removed = 'D', renamed = 'R', copied = 'C' }
 
@@ -138,39 +130,22 @@ local function sideCreate(file, name, path)
 end
 
 -- [[ Who ]]
--- Right aligned on the after side, on the lines that come from the changes under review. The name
--- is on the first line of a run and a bar continues it, yellow for a clanker like `jj who`.
+-- On the after side, only the lines that come from the changes under review (lua/jj/who.lua).
 
 local function whoApply(st, index)
     local sides = st.sides[index]
-    if not sides or not vim.api.nvim_buf_is_valid(sides[2]) then return end
-    vim.api.nvim_buf_clear_namespace(sides[2], who_ns, 0, -1)
-    local lines = st.who[index]
-    if not who_on or not lines then return end
-    local ids = st.entries[index].commit.ids
-    local previous
-    for row = 1, math.min(#lines, vim.api.nvim_buf_line_count(sides[2])) do
-        local line = lines[row]
-        local mine = ids[line.id] and line.id or nil
-        if mine then
-            vim.api.nvim_buf_set_extmark(sides[2], who_ns, row - 1, 0, {
-                virt_text = { { mine == previous and '│' or (' %s %s │'):format(line.who, line.change), line.clanker and 'JjWhoClanker' or 'JjWho' } },
-                virt_text_pos = 'right_align', hl_mode = 'combine',
-            })
-        end
-        previous = mine
+    if not sides then return end
+    if who_on and st.who[index] then
+        who.marksSet(sides[2], st.who[index], st.entries[index].commit.ids)
+    else
+        who.marksClear(sides[2])
     end
 end
 
 local function whoLoad(st, index)
     local entry = st.entries[index]
-    jj.run({ 'file', 'annotate', '--ignore-working-copy', '-r', entry.commit.head, '-T', who_template, '--', entry.target }, st.root, function(res)
-        if state ~= st or res.code ~= 0 then return end
-        local lines = {}
-        for _, line in ipairs(vim.split(res.stdout, '\n', { plain = true, trimempty = true })) do
-            local fields = vim.split(line, '\31', { plain = true })
-            table.insert(lines, { change = fields[1], id = fields[2], clanker = fields[3] == '1', who = fields[4] or '' })
-        end
+    who.linesRead(st.root, entry.commit.head, entry.target, false, function(lines)
+        if state ~= st or not lines then return end
         st.who[index] = lines
         whoApply(st, index)
     end)
@@ -314,8 +289,6 @@ local function listRender(st)
 end
 
 local function reviewOpen(root, dir, commits, groups)
-    vim.api.nvim_set_hl(0, 'JjWho', { default = true, link = 'Comment' })
-    vim.api.nvim_set_hl(0, 'JjWhoClanker', { default = true, link = 'DiagnosticWarn' })
     local st = {
         root = root, dir = dir, commits = commits, groups = groups,
         entries = {}, line_entries = {}, sides = {}, who = {},

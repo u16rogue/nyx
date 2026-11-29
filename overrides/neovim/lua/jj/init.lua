@@ -1,5 +1,5 @@
 -- `:jj <subcommand>`: jujutsu from inside the editor. A subcommand is a module of its own
--- (`show.lua`, `squash.lua`), this is the command they hang off and what they share.
+-- (`show.lua`, `squash.lua`, `who.lua`), this is the command they hang off and what they share.
 
 local M = {}
 
@@ -24,15 +24,17 @@ function M.command(opts)
         -- no count is no selection, the line the cursor happens to be on is not one
         if opts.range == 0 then return M.errorNotify('squash needs a range, select the lines first') end
         require('jj.squash').squash(opts.line1, opts.line2, args[1])
+    elseif opts.fargs[1] == 'who' and #args == 0 then
+        require('jj.who').toggle()
     else
-        M.errorNotify("usage: jj show [revsets...]  |  '<,'>jj squash [change]")
+        M.errorNotify("usage: jj show [revsets...]  |  '<,'>jj squash [change]  |  jj who")
     end
 end
 
 function M.complete(lead, line, pos)
     local words = vim.split(line:sub(1, pos):gsub("^[^%a]*", ''), '%s+', { trimempty = true })
     if lead ~= '' then table.remove(words) end
-    local candidates = { 'show', 'squash' }
+    local candidates = { 'show', 'squash', 'who' }
     if #words > 1 then
         candidates = { '@', '@-' }
         local changes = vim.system({ 'jj', '--no-pager', '--color=never', 'log', '--ignore-working-copy', '--no-graph', '-r', '::@- & mutable()', '-T', 'change_id.shortest(8) ++ "\\n"' }, { text = true }):wait(1000)

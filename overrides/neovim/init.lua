@@ -219,12 +219,13 @@ require('gitsigns').setup({
 -- More than one change also gets an `all` group, the stack as if it were one change.
 -- `:'<,'>jj squash [change]` moves what `@` changed on the selected lines into a change below it,
 -- or does nothing at all if that would conflict (lua/jj/squash.lua). Without a change it asks.
+-- `:jj who` toggles who wrote each line of the buffer, a clanker's in yellow (lua/jj/who.lua).
 -- In the review: `]f`/`[f` file, `]c`/`[c` hunk, `gw` who wrote the lines, `gf` opens the file in the session, `q` closes.
 vim.api.nvim_create_user_command('Jj', function(opts) require('jj').command(opts) end, {
     nargs    = '+',
     range    = true,
     complete = function(...) return require('jj').complete(...) end,
-    desc     = 'Jujutsu: show [revsets...], squash [change]',
+    desc     = 'Jujutsu: show [revsets...], squash [change], who',
 })
 -- user commands can't be lower case, so a `jj` typed as the command name becomes `Jj`, also after a range
 vim.cmd([[cnoreabbrev <expr> jj getcmdtype() ==# ':' && getcmdline() =~# '^[''<>%.$0-9,;+-]*jj$' ? 'Jj' : 'jj']])
