@@ -25,6 +25,9 @@
                 "documents"
                 "projects"
 
+                ".config/dconf" # gtk settings
+                ".local/state/wireplumber" # volumes and default devices
+
                 ".nyx/sbx-shell"
 
                 ".nyx/app-fake-root/firefox"
@@ -38,8 +41,28 @@
             partial.directories = [
                 ".cache"
                 ".config/nushell"
+                ".local/share/fish" # history
                 ".local/share/flatpak/db"
+                ".local/state/yazi"
                 ".nyx/app-fake-root/keepassxc" # keepass has nothing important to save
+
+                # Caches and logs inside the preserved fake roots. A new one has to be moved out of /persist first,
+                # the mount hides what is there.
+                ".nyx/app-fake-root/firefox/home/user/.cache"
+                ".nyx/app-fake-root/monero-gui/home/user/.cache"
+                ".nyx/app-fake-root/moonlight-stream/home/user/.cache"
+                ".nyx/app-fake-root/obs-studio/home/user/.cache"
+                ".nyx/app-fake-root/obs-studio/home/user/.config/obs-studio/logs"
+                ".nyx/app-fake-root/obs-studio/home/user/.config/obs-studio/profiler_data"
+                ".nyx/app-fake-root/remmina/home/user/.cache"
+                ".nyx/app-fake-root/steamguard-cli/home/user/.cache"
+                ".nyx/app-fake-root/vesktop/home/user/.cache"
+                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/Cache"
+                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/Code Cache"
+                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/DawnGraphiteCache"
+                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/DawnWebGPUCache"
+                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/GPUCache"
+                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/GPUPersistentCache"
             ];
         };
 

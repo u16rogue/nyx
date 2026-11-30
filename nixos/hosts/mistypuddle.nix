@@ -68,6 +68,7 @@
                 "/var/lib/systemd/coredump"
                 "/var/log"
                 "/etc/NetworkManager/system-connections"
+                { directory = "/var/lib/NetworkManager"; mode = "0700"; } # secret_key (stable addresses, dhcp identity), leases
                 "/var/lib/bluetooth"
                 "/var/lib/nyx-auto-upgrade"
             ];

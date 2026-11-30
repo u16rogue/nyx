@@ -19,6 +19,27 @@
 - `nixos/nyxos-install/manifest.nix` renders every rule of `systemd.tmpfiles.settings.preservation` into the installer. Rules under `/persist/.partial/` are filtered out there, otherwise the installer would create `current` as a real directory and `nyx-efsp boot` would refuse it.
 - The same volatile parent (`/home/user/.nyx`) gets a tmpfiles rule from both preservation roots. They merge because the values are equal. A different mode on one side would be an eval error.
 
+## Nested in a preserved directory
+
+The app caches of the fake roots (`nixos/users/user.nix`) are partial mounts inside fully preserved directories. Booted on mistylake, every nested mount came up on its generation directory:
+
+- No explicit ordering exists between the inner and the outer mount unit. It relies on systemd's implicit dependency of a mount on the mounts above its path.
+- The inner mount also shows at the outer directory's path in `/persist` (`/persist/home/user/.nyx/app-fake-root/<app>/.../.cache` is the generation's directory while the system runs), the outer bind mount is a peer of `/persist`. A live copy of `/persist` includes the caches, and what is in `/persist` under such a mount point can't be inspected. A check that compares a mount target with its `/persist` path has to compare with the generation first, comparing with `/persist` first made all nested mounts look like fully preserved ones.
+- The same directory getting a rule as a preserved directory from one root and as a parent from the other evaluates fine, the rules are equal.
+- Every parent of a nested path gets a `d` rule with mode 0755, on both sides. tmpfiles applies it to existing directories, so an app's 0700 directory (`.config/vesktop`) is loosened at boot. The home itself is 0700, a host directory that matters gets an explicit `mode` (`/var/lib/NetworkManager`).
+- A space in the path (`Code Cache`) is fine: the unit name is escaped, `What=`/`Where=` take the rest of the line, nixpkgs and the installer manifest quote the tmpfiles path.
+- Turning an existing preserved subdirectory into a partial one hides its content in `/persist` under the mount. Move it into the generation `next` points to before the reboot, never through `current/...` by hand.
+- The tmpfs root holds next to nothing on a desktop host (under 1M on mistylake). What is worth looking for is on `/persist` already, a `du` of the root finds no candidates.
+
+## Pending: migration on the other hosts
+
+Only mistylake was migrated (2026-11-30). On mistyriver, and any other host where `user` ran the sandboxed apps, the old caches still sit in `/persist/home/user/.nyx/app-fake-root/<app>/...` and the user asked to be reminded.
+
+- Before the first reboot into a build with the nested partial directories: close the apps, `sudo .nyx-sbx/share/efsp-migrate.sh` (dry run), then `--apply`. The script is in an ignored directory and may only exist in the checkout it was written in. Without it, move each nested directory listed in `nixos/users/user.nix` from `/persist/home/user/<path>` to `/persist/.partial/<target of next>/home/user/<path>` and leave an empty directory behind.
+- Forgetting it breaks nothing. The apps start with cold caches, and the old content stays reachable under `/persist/home/user/...` (the mount only covers the `/home` path), where it can be deleted or still moved at any time.
+- remmina was removed from the user after the migration. Its fake root in `/persist/home/user/.nyx/app-fake-root/remmina` is a leftover on every host that had it.
+- Delete this section once the user says the other hosts are done.
+
 ## Testing
 
 No KVM in the sandbox, a NixOS VM test still runs under emulation in a few minutes. The logic sits in the core builder, so a test node has to copy the efsp part of that block next to `preservation.nixosModules.default` (build from outside the repo with `nix build --impure -f test.nix` and `builtins.getFlake "git+file://<repo>"`). It passed that way when it was written. For a refactor, an unchanged `system.build.toplevel.drvPath` of the hosts proves nothing changed. The script alone can be exercised unprivileged with `NYX_EFSP_DIR` pointing at a temp directory.

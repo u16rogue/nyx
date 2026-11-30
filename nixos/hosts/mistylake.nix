@@ -58,6 +58,7 @@
                 "/var/log"
                 # Networking
                 "/etc/NetworkManager/system-connections"
+                { directory = "/var/lib/NetworkManager"; mode = "0700"; } # secret_key (stable addresses, dhcp identity), leases
                 # Bluetooth
                 "/var/lib/bluetooth"
             ];
