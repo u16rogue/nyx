@@ -24,7 +24,7 @@ ssm_default_flake="github:u16rogue/nyx"
 # stands for every file below it, `.mo` files are rendered and lose the extension. flake.nix and the
 # subprojects aren't here: they're rendered from answers that aren't kept and are the project's own
 ssm_sync_entries=("AGENTS.md" ".jj.toml" ".gitignore.mo" ".ignore.mo" ".nvim.lua.mo" ".nyx-sbx" "scripts")
-# where the sops encrypted secrets go, see the `secrets (sops)` block
+# where the secrets go, see the `secrets (secretspec)` block
 ssm_secrets_dir="secrets"
 
 printErr() {
@@ -82,36 +82,42 @@ templates are taken from where the ssm script is: the project's own .ssm
         an ssm that isn't the project's .ssm/ssm has nothing to replace
         and only does the \`sync\`.
     secrets [<mode>]
-        the project's secrets are plain sops files in secrets/, .sops.yaml
-        says who can decrypt them. sops alone is enough to work with them
-        (\`sops edit\`, \`sops exec-env\`), these keep the rest in step:
-        init [<recipient>]
-            create .sops.yaml and secrets/ and un-ignore
-            them. the first recipient is a gpg fingerprint or an age
-            public key, the git signing key by default.
-        edit <name>
-            create or edit secrets/<name> in the editor, sops picks the
-            format from the extension (.env .yaml .json .ini, anything
-            else is encrypted as a whole). a new one is un-ignored and
-            can be exposed to the sandbox right away.
-        expose <name> <env|file> [<at>]
-            say what it is to the sandbox, in the \`_entries\` of .sops.yaml
-            (sops ignores them, \`sbx-shell nix-develop\` acts on them).
-            env: its variables are exported into the shell. file: it's
-            decrypted to /run/nyx-secrets/<name> and symlinked at <at>
-            (eg. api/.aws/credentials) if given. one of each is kept.
-        hide <name> [<env|file>]
-            take it out of the sandbox again, or only one of the two.
-        rm <name>
-            delete it along with its un-ignore and entries.
-        list (default)
-            the secrets, whether they're encrypted and where they end up
-            in the sandbox.
-        rekey
-            \`sops updatekeys\` on every secret, after the recipients in
-            .sops.yaml changed.
+        the project's secrets are SecretSpec's: secretspec.toml declares
+        them, \`secretspec set\`/\`run\`/\`check\` work with them. they're kept
+        in stores, secrets/<store>.age, age encrypted to the public keys in
+        secrets/<store>.recipients. everyone's private key is in
+        secrets/keys, wrapped by its owner: gpg_<fingerprint> for a gpg
+        key, pass_<name> with a passphrase. nobody needs anyone else's key.
+        \`sbx-shell nix-develop\` unlocks yours into the sandbox.
+        init [<name>] [--gpg <fpr>]... [--passphrase]
+            create secretspec.toml, secrets/ and the dev store, un-ignore
+            them and add your key as <name> (default: the git user name),
+            wrapped for the repo's gpg signing key by default.
+        keys (default)
+            who's in which store, and the wrapped keys.
+        key add <name> [--gpg <fpr>]... [--passphrase] [--to <store>]...
+            generate a key for <name>, wrap it and add it to the stores
+            (default: all). it opens them once someone who can re-encrypts
+            them (any \`secretspec set\`, or \`refresh\`).
+        key add <name> --pub <age1...> [--to <store>]...
+            add a key held elsewhere (eg. CI) and offer to re-encrypt now.
+        key wrap [--gpg <fpr>]... [--passphrase]
+            another copy of your key, for another gpg key of yours (its
+            public key has to be in the keyring) or with a passphrase.
+        key rotate
+            replace your key everywhere and re-encrypt its stores.
+        key rm <name>
+            take a key out of every store and re-encrypt them without it.
+        store <store>
+            a new store with you in it, eg. prod for only you and CI. a
+            profile in secretspec.toml uses it.
+        with <cmd>...
+            run <cmd> with your key in AGE_IDENTITY, for secretspec outside
+            the sandbox, eg. \`ssm secrets with secretspec set API_TOKEN\`.
+        refresh [<store>...]
+            re-encrypt the stores to their rosters, after editing one.
         check
-            fail if a file in secrets/ isn't encrypted.
+            fail if anything in secrets/ isn't encrypted.
     help
         show this message.
 --------------------------------------------------------------------------------"
@@ -163,9 +169,11 @@ main() {
         awk nixpkgs#gawk         \
     );
 
-    # sops needs gpg for pgp recipients, that one has to come from the host and its keyring
-    # yq is mikefarah's (yq-go), it edits the `_entries` of .sops.yaml
-    [[ "${1:-}" == secrets ]] && required_programs+=(sops nixpkgs#sops yq nixpkgs#yq-go)
+    # the secrets: age for the keys and the stores. gpg has to be the host's, with its keyring.
+    # `init` sets them up as well
+    if [[ "${1:-}" == secrets || "${1:-}" == init ]]; then
+        required_programs+=(age nixpkgs#age)
+    fi
 
     if [[ -z "${NYX_NIXPKGS:-}" ]] && command -v nix &> /dev/null; then
         NYX_NIXPKGS="$(hostNixpkgsRef)";
@@ -179,11 +187,6 @@ main() {
         packages+=("${required_programs[i + 1]}");
         command -v "${required_programs[i]}" > /dev/null || missing=1;
     done
-
-    # the python yq wrapper has the same name and another language
-    if [[ "${1:-}" == secrets ]] && (( ! missing )) && ! yq --version 2> /dev/null | grep -q mikefarah; then
-        missing=1
-    fi
 
     if (( missing )); then
         if [[ -n "${NYX_INIT_IN_SHELL:-}" ]]; then
@@ -734,7 +737,7 @@ offerRunScript() {
 createStage() {
     mkdir -p -- "$ssm_stage_dir" || die "failed to create .ssm-stage"
     ssm_stage="$(mktemp -d "$ssm_stage_dir/stage.XXXXXX")" || die "failed to create a stage"
-    trap cleanupStage EXIT
+    trap 'keyDirCleanup; cleanupStage' EXIT
 }
 
 cleanupStage() {
@@ -1012,20 +1015,20 @@ resolveGitFromMail() {
         d["git_signkey"]="${key:-"<nil>"}"
         d_meta["git_signkey"]="${key:+"(from gpg)"}"
     fi
-    resolveSopsFromSignkey
+    resolveSecretsFromSignkey
 }
 
-# fills sops_recipient from git_signkey if it's still <nil> or was derived from a previous key.
-# the signing key is a gpg fingerprint, sops can encrypt the project's secrets to the same key
-resolveSopsFromSignkey() {
-    [[ "${d["sops_recipient"]}" == "<nil>" || "${d_meta["sops_recipient"]}" == "(from git_signkey)" ]] || return 0
+# fills secrets_gpg from git_signkey if it's still <nil> or was derived from a previous key.
+# the signing key is a gpg fingerprint, the project key that opens the secrets is wrapped for it
+resolveSecretsFromSignkey() {
+    [[ "${d["secrets_gpg"]}" == "<nil>" || "${d_meta["secrets_gpg"]}" == "(from git_signkey)" ]] || return 0
     local key="${d["git_signkey"]//[[:space:]]/}"
-    if [[ "$(sopsRecipientKind "$key")" == pgp ]]; then
-        d["sops_recipient"]="$key"
-        d_meta["sops_recipient"]="(from git_signkey)"
+    if gpgFingerprintIs "$key"; then
+        d["secrets_gpg"]="$key"
+        d_meta["secrets_gpg"]="(from git_signkey)"
     else
-        d["sops_recipient"]="<nil>"
-        d_meta["sops_recipient"]=""
+        d["secrets_gpg"]="<nil>"
+        d_meta["secrets_gpg"]=""
     fi
 }
 
@@ -1036,7 +1039,7 @@ drawTuiEdit() {
         flake_devshell_frags) drawTuiFrags ;;
         subprojects) drawTuiSubprojects ;;
         git_mail) drawTuiInput "$key" && resolveGitFromMail ;;
-        git_signkey) drawTuiInput "$key" && resolveSopsFromSignkey ;;
+        git_signkey) drawTuiInput "$key" && resolveSecretsFromSignkey ;;
         sandbox_id) drawTuiSandboxId ;;
         *) drawTuiInput "$key" ;;
     esac
@@ -1081,7 +1084,7 @@ drawTui() {
 }
 
 modeOf_init() {
-    local -a d_opts=("project_name" "project_description" "sandbox_id" "nixpkgs_pin" "flake_systems" "flake_devshell_frags" "subprojects" "git_mail" "git_user" "git_signkey" "sops_recipient" "git_ssh_id" "git_origin")
+    local -a d_opts=("project_name" "project_description" "sandbox_id" "nixpkgs_pin" "flake_systems" "flake_devshell_frags" "subprojects" "git_mail" "git_user" "git_signkey" "secrets_gpg" "git_ssh_id" "git_origin")
     local -A d
     local -A d_meta # has the same keys as d(ata) but it just contains "messages"
 
@@ -1112,7 +1115,7 @@ modeOf_init() {
     d["git_user"]="<nil>"
     d["git_mail"]="<nil>"
     d["git_signkey"]="<nil>"
-    d["sops_recipient"]="<nil>"
+    d["secrets_gpg"]="<nil>"
     d["git_ssh_id"]="<nil>"
     d["git_origin"]="<nil>"
     d_meta["git_origin"]="(placeholder)"
@@ -1266,22 +1269,9 @@ modeOf_init() {
         renderSubproject "$sub" "${subproject_types["$sub"]}" || die "failed to create subproject '$sub'"
     done
 
-    # the sops setup, encrypting to the given recipient. without one it's left to `ssm secrets init`
-    local has_secrets=0
-    if [[ "${d["sops_recipient"]}" != "<nil>" ]]; then
-        if sopsRecipientKind "${d["sops_recipient"]}" > /dev/null; then
-            secretsScaffold "$ssm_stage" "${d["sops_recipient"]}" || die "failed to create the secrets setup"
-            has_secrets=1
-        else
-            # shellcheck disable=SC2016
-            printWarn "sops_recipient isn't a gpg fingerprint or an age public key, skipping the secrets setup (\`ssm secrets init\` does it later)"
-        fi
-    fi
-
     # flakes only see files tracked by git
     # also tracks the editor config and .ignore
     local -a tracked=(".gitignore" ".ignore" "flake.nix" ".nyx-sbx" ".nvim.lua" "snippets.json" "${subprojects[@]}")
-    (( has_secrets )) && tracked+=(".sops.yaml" "$ssm_secrets_dir")
     # track the copied agent instructions
     [[ -f "$ssm_stage/AGENTS.md" || -f "$ssm_root/AGENTS.md" ]] && tracked+=("AGENTS.md")
     # track the project jj config
@@ -1303,12 +1293,25 @@ modeOf_init() {
     # shellcheck disable=SC2016
     hint='origin is a placeholder, set it with `git remote set-url origin <url>` before the first push'
     [[ "${d["git_origin"]}" == "<nil>" ]] && (( ! repo_init )) && run_done_hints+=("${hint@Q}")
-    # shellcheck disable=SC2016
-    hint='add a secret with `ssm secrets edit <name>`'
-    (( has_secrets )) && run_done_hints+=("${hint@Q}")
 
     commitStage flake.nix .gitignore || die "failed to move the rendered project into place"
     cleanupStage
+
+    # the secrets setup with your key wrapped for the given gpg key, straight into the project
+    # once it's rendered. without one, or if it fails, it's left to `ssm secrets init`
+    if [[ "${d["secrets_gpg"]}" != "<nil>" ]]; then
+        if ( secretsScaffold "$ssm_root" "${d["project_name"]}" \
+            && secretsKeyAdd "$(keyNameDefault "${d["git_user"]}")" --gpg "${d["secrets_gpg"]//[[:space:]]/}" );
+        then
+            addStep host_steps git-add-secrets "git add -- secretspec.toml ${ssm_secrets_dir@Q}"
+            # shellcheck disable=SC2016
+            hint='declare the secrets in secretspec.toml and store them with `secretspec set <NAME>`'
+            run_done_hints+=("${hint@Q}")
+        else
+            # shellcheck disable=SC2016
+            printWarn 'skipping the secrets setup, `ssm secrets init` does it later'
+        fi
+    fi
     writeRunScript init "$has_sbx" || exit 1
     offerRunScript
 
@@ -1429,7 +1432,6 @@ modeOf_sync() {
         "") ;;
         *) die "unknown option: $1" ;;
     esac
-    # shellcheck disable=SC2016
     [[ -f "$ssm_root/flake.nix" ]] || die "no flake.nix in $ssm_root, run \`ssm init\` first"
 
     # shellcheck disable=SC2034 # used by the mo templates
@@ -1515,7 +1517,6 @@ modeOf_sync() {
 }
 
 modeOf_add() {
-    # shellcheck disable=SC2016
     [[ -f "$ssm_root/flake.nix" ]] || die "no flake.nix in $ssm_root, run \`ssm init\` first"
     # the run script replaces the commands, so a pending one must be done first
     assertNoPendingRunScript
@@ -1616,25 +1617,16 @@ modeOf_add() {
     exit 0
 }
 
-# secrets (sops)
-# the project's secrets are plain sops files in "$ssm_secrets_dir", who can decrypt them is declared
-# in .sops.yaml and nothing about them needs ssm or nyx: `sops edit`, `sops exec-env` and
-# `sops updatekeys` work as is. the modes below only do the bookkeeping around it: the inverse
-# ignore and the `_entries` list in .sops.yaml. sops ignores that key, it says what each secret is
-# to the sandbox (`as: env`, or `as: file` with an optional `at`) and `sbx-shell nix-develop` acts
-# on it. none of it is shipped in .ssm, `sync` has nothing to replace
-
-# prints the .sops.yaml key (pgp or age) a recipient goes under, fails if it's neither
-# sopsRecipientKind <gpg fingerprint|age public key>
-sopsRecipientKind() {
-    if [[ "$1" =~ ^[0-9A-Fa-f]{40}$ ]]; then
-        printf 'pgp\n'
-    elif [[ "$1" =~ ^age1[0-9a-z]{58}$ ]]; then
-        printf 'age\n'
-    else
-        return 1
-    fi
-}
+# secrets (secretspec)
+# the project's secrets are SecretSpec's: secretspec.toml declares them, they're kept age encrypted
+# in stores, "$ssm_secrets_dir/<store>.age", readable by the public keys in
+# "$ssm_secrets_dir/<store>.recipients" (one per person or machine, a `# name` line above each).
+# every private key is in the repo as well, wrapped by its owner alone:
+# "$ssm_secrets_dir/keys/gpg_<fingerprint>" for a gpg key, "$ssm_secrets_dir/keys/pass_<name>" with
+# a passphrase. public keys are self contained, so anyone encrypts for everyone and nobody needs
+# anyone else's key. secretspec does the secrets themselves (`secretspec set`, `run`, `check`),
+# the modes below manage the keys, the stores and the inverse ignores. `sbx-shell nix-develop`
+# unlocks your key into the sandbox. none of it is shipped in .ssm, `sync` has nothing to replace
 
 # appends <line> to <file> unless it's already one of its lines
 # fileLineEnsure <file> <line>
@@ -1653,300 +1645,621 @@ fileLineDrop() {
     printf '%s' "${kept:+"$kept"$'\n'}" > "$1"
 }
 
-# creates what's missing of .sops.yaml and the secrets directory in <root>, existing files are
-# kept. <recipient> is only used for a new .sops.yaml
-# secretsScaffold <root> <recipient>
+gpgFingerprintIs() {
+    [[ "$1" =~ ^[0-9A-Fa-f]{40}$ ]]
+}
+
+keyNameIs() {
+    [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]
+}
+
+storeNameIs() {
+    [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]
+}
+
+agePubIs() {
+    [[ "$1" =~ ^age1[0-9a-z]{58}$ ]]
+}
+
+# a name for your key: the git user name, else the login
+# keyNameDefault [<name>]
+keyNameDefault() {
+    local name="${1:-}"
+    [[ -n "$name" && "$name" != "<nil>" ]] || name="$(git -C "$ssm_root" config --get user.name 2> /dev/null)"
+    [[ -n "$name" ]] || name="${USER:-me}"
+    name="${name,,}"
+    name="${name//[^a-z0-9_.-]/-}"
+    printf '%s' "${name:-me}"
+}
+
+# the unwrapped keys live here for the run, in memory, and go with the exit
+ssm_key_dir=
+# your unlocked key and its public half, see keyUnlock
+ssm_key_file=
+ssm_key_pub=
+
+keyDirCleanup() {
+    [[ -n "$ssm_key_dir" ]] && rm -rf -- "$ssm_key_dir"
+    ssm_key_dir=
+    return 0
+}
+
+keyDirCreate() {
+    [[ -n "$ssm_key_dir" ]] && return 0
+    local candidate memory=""
+    for candidate in "${XDG_RUNTIME_DIR:-}" /dev/shm; do
+        if [[ -n "$candidate" && -d "$candidate" && -w "$candidate" && "$(stat -f -c %T -- "$candidate" 2> /dev/null)" =~ ^(tmpfs|ramfs)$ ]]; then
+            memory="$candidate"
+            break
+        fi
+    done
+    [[ -n "$memory" ]] || { printErr "no memory backed directory (XDG_RUNTIME_DIR, /dev/shm) to hold the keys"; return 1; }
+    ssm_key_dir="$(mktemp -d -- "$memory/ssm-key.XXXXXX")" || { printErr "failed to create a directory for the keys"; return 1; }
+    trap 'keyDirCleanup; cleanupStage' EXIT
+}
+
+# prints the gpg fingerprint of the repo's signing key, if it's a gpg key whose secret half is here
+signingFingerprintRead() {
+    local signing=""
+    if [[ -f "$ssm_root/.jj/local.toml" ]] && command -v jj &> /dev/null; then
+        signing="$(cd / && JJ_CONFIG="$ssm_root/.jj/local.toml" jj --no-pager --color never config get signing.key 2> /dev/null)"
+    fi
+    [[ -n "$signing" ]] || signing="$(git -C "$ssm_root" config --get user.signingKey 2> /dev/null)"
+    [[ -n "$signing" && "$signing" != ssh-* && "$signing" != *.pub ]] || return 0
+    command -v gpg &> /dev/null || return 0
+    gpg --with-colons --list-secret-keys -- "$signing" 2> /dev/null | awk -F: '$1 == "fpr" { print $10; exit }'
+}
+
+# prints the one age key in <file> if it holds exactly that and comments, fails otherwise. the
+# same rule as sbx-shell: a wrapped key can be a replay of anything encrypted to you
+keyLineRead() {
+    local line key="" count=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        [[ "$line" =~ ^AGE-SECRET-KEY-1[0-9A-Z]{58}$ ]] || return 1
+        key="$line"
+        (( count += 1 ))
+    done < "$1"
+    (( count == 1 )) || return 1
+    printf '%s\n' "$key"
+}
+
+# the gpg_ files whose fingerprint has a secret key in this keyring, yours
+keyGpgFilesMine() {
+    command -v gpg &> /dev/null || return 0
+    local file fingerprint
+    for file in "$ssm_root/$ssm_secrets_dir/keys"/gpg_*; do
+        [[ -f "$file" && ! -L "$file" ]] || continue
+        fingerprint="${file##*/gpg_}"
+        gpgFingerprintIs "$fingerprint" || continue
+        gpg --with-colons --list-secret-keys -- "$fingerprint" &> /dev/null && printf '%s\n' "$file"
+    done
+}
+
+# makes your key available as "$ssm_key_file" for the rest of the run: AGE_IDENTITY inside the
+# sandbox, else the first gpg_ file of yours, else the pass_ file NYX_SECRETS_KEY names or you pick
+keyUnlock() {
+    [[ -n "$ssm_key_file" ]] && return 0
+    keyDirCreate || return 1
+    local key="$ssm_key_dir/identity" raw="$ssm_key_dir/raw" line
+    ( umask 077; : > "$key"; : > "$raw" ) || { printErr "failed to create a file for your key"; return 1; }
+
+    if [[ -n "${AGE_IDENTITY:-}" ]]; then
+        printf '%s\n' "$AGE_IDENTITY" > "$raw"
+        line="$(keyLineRead "$raw")" || { printErr "AGE_IDENTITY isn't an age key"; return 1; }
+    else
+        local file
+        local -a files=()
+        mapfile -t files < <(keyGpgFilesMine)
+        line=""
+        for file in "${files[@]}"; do
+            if gpg --quiet --decrypt -- "$file" > "$raw" 2> /dev/null && line="$(keyLineRead "$raw")"; then
+                break
+            fi
+            printWarn "${file#"$ssm_root/"} doesn't unwrap to an age key, skipping it"
+            line=""
+        done
+        if [[ -z "$line" ]]; then
+            file=""
+            if [[ -n "${NYX_SECRETS_KEY:-}" ]]; then
+                file="$ssm_root/$ssm_secrets_dir/keys/pass_$NYX_SECRETS_KEY"
+            else
+                local -a passes=()
+                for file in "$ssm_root/$ssm_secrets_dir/keys"/pass_*; do [[ -f "$file" ]] && passes+=("${file##*/pass_}"); done
+                file=""
+                if (( ${#passes[@]} )); then
+                    local picked
+                    picked="$(gum choose --limit 1 --header "none of the gpg_ keys is yours, which pass_ key is?" "${passes[@]}" "<none>")" || picked="<none>"
+                    [[ "$picked" == "<none>" ]] || file="$ssm_root/$ssm_secrets_dir/keys/pass_$picked"
+                fi
+            fi
+            [[ -n "$file" && -f "$file" && ! -L "$file" ]] || { printErr "none of the keys in $ssm_secrets_dir/keys is yours (gpg_<fingerprint> for a gpg key here, or NYX_SECRETS_KEY=<name> for pass_<name>)"; return 1; }
+            printLog "unwrapping ${file#"$ssm_root/"} with its passphrase"
+            age --decrypt -- "$file" > "$raw" || { printErr "couldn't unwrap ${file#"$ssm_root/"}"; return 1; }
+            line="$(keyLineRead "$raw")" || { printErr "${file#"$ssm_root/"} doesn't unwrap to an age key"; return 1; }
+        fi
+    fi
+    rm -f -- "$raw"
+    printf '%s\n' "$line" > "$key" || return 1
+    ssm_key_pub="$(age-keygen -y "$key")" || { printErr "failed to derive your public key"; return 1; }
+    ssm_key_file="$key"
+}
+
+# wraps the age key <file> for the gpg <fingerprint> into keys/gpg_<fingerprint>, the public key
+# has to be in the keyring
+# keyWrapGpg <file> <fingerprint>
+keyWrapGpg() {
+    local out="$ssm_root/$ssm_secrets_dir/keys/gpg_${2^^}"
+    if ! gpg --quiet --batch --yes --trust-model always --armor --encrypt --recipient "$2" --output "$out.tmp" -- "$1" \
+        || ! mv -f -- "$out.tmp" "$out";
+    then
+        rm -f -- "$out.tmp"
+        printErr "failed to wrap the key for $2 with gpg"
+        return 1
+    fi
+    fileLineEnsure "$ssm_root/$ssm_secrets_dir/keys/.gitignore" "!/gpg_${2^^}"
+}
+
+# wraps the age key <file> with a passphrase age asks for into keys/pass_<name>
+# keyWrapPassphrase <file> <name>
+keyWrapPassphrase() {
+    local out="$ssm_root/$ssm_secrets_dir/keys/pass_$2"
+    printLog "a passphrase for the key of '$2':"
+    if ! age --passphrase --armor --output "$out.tmp" -- "$1" || ! mv -f -- "$out.tmp" "$out"; then
+        rm -f -- "$out.tmp"
+        printErr "failed to wrap the key with a passphrase"
+        return 1
+    fi
+    fileLineEnsure "$ssm_root/$ssm_secrets_dir/keys/.gitignore" "!/pass_$2"
+}
+
+# the stores: every <store>.recipients in the secrets directory, by name
+storesRead() {
+    local file
+    for file in "$ssm_root/$ssm_secrets_dir"/*.recipients; do
+        [[ -f "$file" ]] && printf '%s\n' "$(basename -- "$file" .recipients)"
+    done
+}
+
+# adds <pub> as <name> to the roster of <store>
+# rosterAdd <store> <name> <pub>
+rosterAdd() {
+    local roster="$ssm_root/$ssm_secrets_dir/$1.recipients"
+    grep -qxF -- "$3" "$roster" 2> /dev/null && return 0
+    [[ -s "$roster" && -n "$(tail -c 1 -- "$roster")" ]] && printf '\n' >> "$roster"
+    printf '# %s\n%s\n' "$2" "$3" >> "$roster"
+}
+
+# removes <pub> and the `# name` line right above it from the roster of <store>
+# rosterDrop <store> <pub>
+rosterDrop() {
+    local roster="$ssm_root/$ssm_secrets_dir/$1.recipients" kept
+    [[ -f "$roster" ]] || return 0
+    kept="$(PUB="$2" awk '
+        $0 == ENVIRON["PUB"] { held = ""; next }
+        /^#/ { if (held != "") print held; held = $0; next }
+        { if (held != "") print held; held = ""; print }
+        END { if (held != "") print held }
+    ' "$roster")" || return 1
+    printf '%s' "${kept:+"$kept"$'\n'}" > "$roster"
+}
+
+# replaces <old pub> with <new pub> in the roster of <store>, the name stays
+# rosterSwap <store> <old pub> <new pub>
+rosterSwap() {
+    local roster="$ssm_root/$ssm_secrets_dir/$1.recipients" swapped
+    [[ -f "$roster" ]] || return 0
+    swapped="$(OLD="$2" NEW="$3" awk '$0 == ENVIRON["OLD"] { print ENVIRON["NEW"]; next } { print }' "$roster")" || return 1
+    printf '%s\n' "$swapped" > "$roster"
+}
+
+# prints the `# name` above <pub> in any roster
+rosterNameOf() {
+    local store
+    while IFS= read -r store; do
+        PUB="$1" awk '$0 == ENVIRON["PUB"] && prev ~ /^# / { print substr(prev, 3); found = 1; exit } { prev = $0 } END { exit !found }' \
+            "$ssm_root/$ssm_secrets_dir/$store.recipients" && return 0
+    done < <(storesRead)
+    return 1
+}
+
+# prints the public key named <name> in any roster
+rosterPubOf() {
+    local store
+    while IFS= read -r store; do
+        NAME="$1" awk 'prev == "# " ENVIRON["NAME"] && $0 ~ /^age1/ { print; found = 1; exit } { prev = $0 } END { exit !found }' \
+            "$ssm_root/$ssm_secrets_dir/$store.recipients" && return 0
+    done < <(storesRead)
+    return 1
+}
+
+# re-encrypts <store>s (default all) to their rosters as they are now. secretspec does the same
+# on every write, this is for when only the roster changed
+# storesRefresh [<store>...]
+storesRefresh() {
+    local -a stores=("$@")
+    (( ${#stores[@]} )) || mapfile -t stores < <(storesRead)
+    keyUnlock || return 1
+    local store file rc=0
+    for store in "${stores[@]}"; do
+        file="$ssm_root/$ssm_secrets_dir/$store.age"
+        [[ -f "$file" ]] || continue
+        if age --decrypt --identity "$ssm_key_file" -- "$file" | age --encrypt --armor --recipients-file "$ssm_root/$ssm_secrets_dir/$store.recipients" > "$file.tmp" \
+            && mv -f -- "$file.tmp" "$file";
+        then
+            printLog "re-encrypted the $store store to its roster"
+        else
+            rm -f -- "$file.tmp"
+            printErr "couldn't re-encrypt the $store store, your key doesn't open it"
+            rc=1
+        fi
+    done
+    return "$rc"
+}
+
+# adds a store to secretspec.toml (a provider of the same name) with its roster and ignores
+# storeCreate <root> <store>
+storeCreate() {
+    local base="$1" store="$2" config="$1/secretspec.toml"
+    local line="$store = \"age://$ssm_secrets_dir/$store.age?recipients-file=$ssm_secrets_dir/$store.recipients\""
+    if ! grep -q "^$store = \"age://" -- "$config"; then
+        local updated
+        updated="$(LINE="$line" awk '{ print } /^\[providers\][[:space:]]*$/ && !done { print ENVIRON["LINE"]; done = 1 } END { exit !done }' "$config")" \
+            || { printErr "secretspec.toml has no [providers] table to add the $store store to"; return 1; }
+        printf '%s\n' "$updated" > "$config" || return 1
+    fi
+    : >> "$base/$ssm_secrets_dir/$store.recipients" || return 1
+    fileLineEnsure "$base/$ssm_secrets_dir/.gitignore" "!/$store.age"
+    fileLineEnsure "$base/$ssm_secrets_dir/.gitignore" "!/$store.recipients"
+}
+
+# creates what's missing of secretspec.toml, the secrets directory and the dev store in <root>,
+# existing files are kept
+# secretsScaffold <root> <project name>
 secretsScaffold() {
-    local base="$1" recipient="$2" kind
-    if [[ ! -e "$base/.sops.yaml" ]]; then
-        kind="$(sopsRecipientKind "$recipient")" || { printErr "not a gpg fingerprint or an age public key: '$recipient'"; return 1; }
-        printLog "creating .sops.yaml"
+    local base="$1" project="${2//[^A-Za-z0-9_.-]/-}"
+    if [[ ! -e "$base/secretspec.toml" ]]; then
+        printLog "creating secretspec.toml"
         printf '%s\n' \
-            "# who can decrypt what, sops uses the first rule whose path_regex matches the file." \
-            "# \`pgp\` takes gpg fingerprints and \`age\` takes age public keys, both comma separated." \
-            "# run \`ssm secrets rekey\` after changing the recipients of a rule" \
-            "creation_rules:" \
-            "    - path_regex: ^$ssm_secrets_dir/" \
-            "      $kind: $recipient" \
-            "# not read by sops: what each secret is to the sandbox, \`sbx-shell nix-develop\` decrypts the" \
-            "# listed ones into it. \`as: env\` exports the file's variables into the shell, \`as: file\`" \
-            "# makes it a file at /run/nyx-secrets/<file name>, symlinked at \`at\` if given." \
-            "#     - file: $ssm_secrets_dir/web.env        - file: $ssm_secrets_dir/aws_credentials" \
-            "#       as: env                        as: file" \
-            "#                                      at: api/.aws/credentials" \
-            "_entries: []" \
-            > "$base/.sops.yaml" || { printErr "failed to create .sops.yaml"; return 1; }
+            "# what the project's secrets are, \`secretspec check\` lists what's missing. each one is a NAME" \
+            "# with a description, \`as_path = true\` makes the value a path to a temporary file holding it:" \
+            "#     API_TOKEN = { description = \"web api token\" }" \
+            "#     TLS_KEY = { description = \"tls private key\", as_path = true }" \
+            "# \`secretspec set NAME\` stores a value, \`secretspec run -- <cmd>\` runs with them." \
+            "[project]" \
+            "name = \"${project:-project}\"" \
+            "revision = \"1.0\"" \
+            "# agents in the sandbox would have to give a reason on every access" \
+            "require_reason = false" \
+            "" \
+            "# the stores, age encrypted files readable by the public keys in their .recipients file." \
+            "# everyone's private key is in $ssm_secrets_dir/keys, wrapped by its owner: gpg_<fingerprint>" \
+            "# for a gpg key, pass_<name> with a passphrase. using yours by hand:" \
+            "#     AGE_IDENTITY=\"\$(gpg -d $ssm_secrets_dir/keys/gpg_<fingerprint>)\" secretspec run -- <cmd>" \
+            "# a narrower store for some secrets (eg. prod, only you and CI): \`ssm secrets store prod\`," \
+            "# then a [profiles.prod] using it, \`secretspec run --profile prod -- <cmd>\`" \
+            "[providers]" \
+            "" \
+            "[profiles.default.defaults]" \
+            "providers = [\"dev\"]" \
+            "" \
+            "[profiles.default]" \
+            > "$base/secretspec.toml" || { printErr "failed to create secretspec.toml"; return 1; }
     fi
     if [[ ! -e "$base/$ssm_secrets_dir/.gitignore" ]]; then
         printLog "creating $ssm_secrets_dir/"
-        { mkdir -p -- "$base/$ssm_secrets_dir" && printf '%s\n' '**' '.*' '!/.gitignore' > "$base/$ssm_secrets_dir/.gitignore"; } \
+        { mkdir -p -- "$base/$ssm_secrets_dir" && printf '%s\n' '**' '.*' '!/.gitignore' '!/keys/' > "$base/$ssm_secrets_dir/.gitignore"; } \
             || { printErr "failed to create $ssm_secrets_dir/.gitignore"; return 1; }
+    fi
+    if [[ ! -e "$base/$ssm_secrets_dir/keys/.gitignore" ]]; then
+        { mkdir -p -- "$base/$ssm_secrets_dir/keys" && printf '%s\n' '**' '.*' '!/.gitignore' > "$base/$ssm_secrets_dir/keys/.gitignore"; } \
+            || { printErr "failed to create $ssm_secrets_dir/keys/.gitignore"; return 1; }
+    fi
+    storeCreate "$base" dev || { printErr "failed to create the dev store"; return 1; }
+}
+
+# generates an age key into the key directory, its public half in key_new_pub
+keyGenerate() {
+    keyDirCreate || return 1
+    key_new_file="$(mktemp -u -- "$ssm_key_dir/new.XXXXXX")" || return 1
+    ( umask 077; age-keygen -o "$key_new_file" 2> /dev/null ) || { printErr "failed to generate a key"; return 1; }
+    key_new_pub="$(age-keygen -y "$key_new_file")"
+}
+
+# parses `[--gpg <fingerprint>]... [--passphrase] [--pub <key>] [--to <store>]...` into key_opt_*
+# and the rest into key_opt_args
+keyOptionsParse() {
+    key_opt_gpg=()
+    key_opt_passphrase=0
+    key_opt_pub=""
+    key_opt_to=()
+    key_opt_args=()
+    while (( $# )); do
+        case "$1" in
+            --gpg) gpgFingerprintIs "${2:-}" || die "--gpg needs a gpg fingerprint"; key_opt_gpg+=("${2^^}"); shift 2 ;;
+            --passphrase) key_opt_passphrase=1; shift ;;
+            --pub) [[ -n "${2:-}" ]] || die "--pub needs a public key"; key_opt_pub="$2"; shift 2 ;;
+            --to) storeNameIs "${2:-}" || die "--to needs a store name"; key_opt_to+=("$2"); shift 2 ;;
+            -*) die "unknown option: $1" ;;
+            *) key_opt_args+=("$1"); shift ;;
+        esac
+    done
+}
+
+# without options a key is wrapped for the signing key's gpg fingerprint, with a passphrase if
+# there's none
+keyWrapDefaults() {
+    (( ${#key_opt_gpg[@]} || key_opt_passphrase )) && return 0
+    local fingerprint
+    fingerprint="$(signingFingerprintRead)"
+    if [[ -n "$fingerprint" ]]; then
+        printLog "wrapping it for the signing key $fingerprint"
+        key_opt_gpg=("${fingerprint^^}")
+    else
+        printLog "the repo's signing key isn't a gpg key here, wrapping it with a passphrase"
+        key_opt_passphrase=1
     fi
 }
 
 secretsAssertReady() {
     # shellcheck disable=SC2016
-    [[ -f "$ssm_root/.sops.yaml" && -d "$ssm_root/$ssm_secrets_dir" ]] || die 'the project has no secrets set up, run `ssm secrets init` first'
+    [[ -f "$ssm_root/secretspec.toml" && -d "$ssm_root/$ssm_secrets_dir/keys" ]] || die 'the project has no secrets set up, run `ssm secrets init` first'
 }
 
-# a secret is a file directly in the secrets directory
-secretNameAssert() {
-    [[ -n "${1:-}" ]] || die "a secret name is required"
-    [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "invalid secret name: '$1'"
-}
-
-secretIsEncrypted() {
-    sops filestatus "$1" 2> /dev/null | grep -q '"encrypted":[[:space:]]*true'
-}
-
-secretKindAssert() {
-    [[ "$1" == env || "$1" == file ]] || die "a secret is exposed as env or file, not '$1'"
-}
-
-# the same rules sbx-shell enforces on `at`
-secretTargetAssert() {
-    [[ "$1" != /* && "$1" != -* && "/$1/" != */../* && ! "$1" =~ [[:space:]] ]] \
-        || die "a secret is linked at a path inside the project without whitespace: '$1'"
-    [[ "$1" != .nyx-sbx && "$1" != .nyx-sbx/* ]] || die "a secret can't be linked inside .nyx-sbx: '$1'"
-}
-
-# prints the `_entries` of <name> as "<kind>" or "<kind> <at>" lines, nothing if it has none
-# entriesRead <name>
-entriesRead() {
-    [[ -f "$ssm_root/.sops.yaml" ]] || return 0
-    # shellcheck disable=SC2016
-    FILE="$ssm_secrets_dir/$1" yq -r '(._entries // []) | .[] | select(.file == strenv(FILE)) | [.as // "", .at // ""] | join(" ")' \
-        "$ssm_root/.sops.yaml" | sed -e 's/ $//' -e '/^$/d'
-}
-
-# removes the `_entries` of <name>, only the ones of <kind> if given
-# entriesDrop <name> [<kind>]
-entriesDrop() {
-    # shellcheck disable=SC2016
-    FILE="$ssm_secrets_dir/$1" KIND="${2:-}" yq -i -I 4 \
-        '._entries = [(._entries // []) | .[] | select((.file == strenv(FILE) and (strenv(KIND) == "" or .as == strenv(KIND))) | not)]' \
-        "$ssm_root/.sops.yaml"
-}
-
-# lists <name> in `_entries`, replacing its previous entries of that kind
-# entriesSet <name> <kind> [<at>]
-entriesSet() {
-    entriesDrop "$1" "$2" || return 1
-    local entry='{"file": strenv(FILE), "as": strenv(KIND)}'
-    [[ -n "${3:-}" ]] && entry='{"file": strenv(FILE), "as": strenv(KIND), "at": strenv(AT)}'
-    FILE="$ssm_secrets_dir/$1" KIND="$2" AT="${3:-}" yq -i -I 4 "._entries += [$entry]" "$ssm_root/.sops.yaml"
-}
-
-# removes the links sbx-shell left for the entries of <name>, only the ones that still are its.
-# has to run before the entries are dropped
-# secretLinksDrop <name> [<kind>]
-secretLinksDrop() {
-    [[ -z "${2:-}" || "$2" == file ]] || return 0
-    local kind target
-    while read -r kind target; do
-        [[ "$kind" == file && -n "$target" && -L "$target" && "$(readlink -- "$target")" == /run/nyx-secrets/* ]] || continue
-        rm -f -- "$target" && printLog "removed the link $target"
-    done < <(entriesRead "$1")
-}
-
-# prints every file below the secrets directory relative to it, the ignore aside
-secretsRead() {
-    [[ -d "$ssm_root/$ssm_secrets_dir" ]] || return 0
-    find "$ssm_root/$ssm_secrets_dir" -type f ! -name .gitignore -printf '%P\n' | sort
+secretsIgnoreEnsure() {
+    local ignore="$ssm_root/.gitignore" line
+    if [[ ! -f "$ignore" ]]; then
+        printWarn "no root .gitignore, skipping"
+        return 0
+    fi
+    for line in "!/secretspec.toml" "!/$ssm_secrets_dir/"; do
+        fileLineEnsure "$ignore" "$line" || die "failed to update .gitignore"
+    done
 }
 
 modeOf_secrets() {
-    local mode="${1:-list}"
+    local mode="${1:-keys}"
     (( $# )) && shift
     case "$mode" in
         init) modeOf_secretsInit "$@" ;;
-        edit) modeOf_secretsEdit "$@" ;;
-        expose) modeOf_secretsExpose "$@" ;;
-        hide) modeOf_secretsHide "$@" ;;
-        rm) modeOf_secretsRm "$@" ;;
-        list) modeOf_secretsList ;;
-        rekey) modeOf_secretsRekey ;;
+        keys) modeOf_secretsKeys ;;
+        key) modeOf_secretsKey "$@" ;;
+        store) modeOf_secretsStore "$@" ;;
+        refresh) secretsAssertReady; storesRefresh "$@" || exit 1 ;;
+        with) modeOf_secretsWith "$@" ;;
         check) modeOf_secretsCheck ;;
         *) printErr "unknown secrets mode: $mode"; modeOf_help; exit 1 ;;
     esac
     exit 0
 }
 
-# modeOf_secretsInit [<recipient>]
+# modeOf_secretsInit [<name>] [--gpg <fingerprint>]... [--passphrase]
 modeOf_secretsInit() {
-    local recipient="${1:-}"
-    if [[ ! -e "$ssm_root/.sops.yaml" ]]; then
-        # the key `ssm init` set up for signing is a gpg fingerprint, it can decrypt as well
-        if [[ -z "$recipient" ]]; then
-            recipient="$(git -C "$ssm_root" config --get user.signingKey 2> /dev/null)"
-            recipient="${recipient//[[:space:]]/}"
-            if sopsRecipientKind "$recipient" > /dev/null; then
-                printLog "using the git signing key $recipient as the first recipient"
-            else
-                recipient="$(gum input --header "first recipient (gpg fingerprint or age public key)")" || exit 1
-            fi
-        fi
-        sopsRecipientKind "$recipient" > /dev/null || die "not a gpg fingerprint or an age public key: '$recipient'"
-    fi
-    secretsScaffold "$ssm_root" "$recipient" || exit 1
-
-    local ignore="$ssm_root/.gitignore" line
-    if [[ -f "$ignore" ]]; then
-        for line in "!/.sops.yaml" "!/$ssm_secrets_dir/"; do
-            fileLineEnsure "$ignore" "$line" || die "failed to update .gitignore"
-        done
+    keyOptionsParse "$@"
+    [[ -z "$key_opt_pub" && ${#key_opt_to[@]} -eq 0 ]] || die "init sets up your own key in the dev store, add others with \`ssm secrets key add\`"
+    local name="${key_opt_args[0]:-"$(keyNameDefault)"}"
+    keyNameIs "$name" || die "invalid key name: '$name'"
+    secretsScaffold "$ssm_root" "$(basename -- "$ssm_root")" || exit 1
+    secretsIgnoreEnsure
+    if ! cat -- "$ssm_root/$ssm_secrets_dir"/*.recipients 2> /dev/null | grep -q "^age1"; then
+        local -a add_args=("$name") fingerprint
+        for fingerprint in "${key_opt_gpg[@]}"; do add_args+=(--gpg "$fingerprint"); done
+        (( key_opt_passphrase )) && add_args+=(--passphrase)
+        secretsKeyAdd "${add_args[@]}"
     else
-        printWarn "no root .gitignore, skipping"
+        printLog "the stores have keys already, add yours with \`ssm secrets key add <name>\`"
     fi
     # shellcheck disable=SC2016
-    printLog 'add a secret with `ssm secrets edit <name>`, then commit .sops.yaml, .gitignore and '"$ssm_secrets_dir/"
+    printLog 'declare the secrets in secretspec.toml and store them with `secretspec set <NAME>`, commit secretspec.toml, .gitignore and '"$ssm_secrets_dir/"
 }
 
-# opens (or creates) a secret in the editor through sops and keeps it un-ignored
-# modeOf_secretsEdit <name>
-modeOf_secretsEdit() {
+# who can open which store
+modeOf_secretsKeys() {
     secretsAssertReady
-    secretNameAssert "${1:-}"
-    local name="$1" path="$ssm_secrets_dir/$1" is_new=1
-    if [[ -e "$path" ]]; then
-        is_new=0
-        # shellcheck disable=SC2016
-        secretIsEncrypted "$path" || die "$path isn't sops encrypted, encrypt it with \`sops encrypt --in-place $path\` first"
-    fi
-
-    # 200: nothing was changed
-    local rc=0
-    sops edit "$path" || rc=$?
-    if [[ ! -f "$path" ]]; then
-        printLog "nothing was saved"
-        return 0
-    fi
-    (( rc == 0 || rc == 200 )) || die "sops edit failed"
-    fileLineEnsure "$ssm_secrets_dir/.gitignore" "!/$name" || die "failed to update $ssm_secrets_dir/.gitignore"
-
-    if (( is_new )) && [[ -z "$(entriesRead "$name")" ]]; then
-        local selected="no" kind="" target=""
-        [[ "$name" == *.env ]] && selected="env"
-        kind="$(gum choose --limit 1 --header "what is $path to the sandbox?" --selected "$selected" \
-            "env" "file" "no")" || kind="no"
-        case "${kind%% *}" in
-            env) entriesSet "$name" env || die "failed to update .sops.yaml" ;;
-            file)
-                target="$(gum input --header "link it at (inside the project, empty for none)" --placeholder "eg. api/.aws/credentials")" || target=
-                [[ -n "$target" ]] && secretTargetAssert "$target"
-                entriesSet "$name" file "$target" || die "failed to update .sops.yaml"
-                ;;
-        esac
-    fi
-    printLog "saved $path, commit it. a running sandbox picks it up once it's entered again"
+    local store line name mine_pubs=""
+    if [[ -n "$(keyGpgFilesMine)" ]]; then mine_pubs="(gpg_ keys of yours: $(keyGpgFilesMine | sed 's|.*/gpg_||; s/^.*\(.\{8\}\)$/\1/' | paste -sd ' '))"; fi
+    while IFS= read -r store; do
+        printf '%s store:\n' "$store"
+        name=""
+        while IFS= read -r line; do
+            case "$line" in
+                "# "*) name="${line#"# "}" ;;
+                age1*|ssh-*) printf '    %-16s %s\n' "${name:-"(unnamed)"}" "${line:0:20}...${line: -6}"; name="" ;;
+            esac
+        done < "$ssm_root/$ssm_secrets_dir/$store.recipients"
+    done < <(storesRead)
+    printf 'wrapped keys: %s\n' "$(cd "$ssm_root/$ssm_secrets_dir/keys" && find . -maxdepth 1 -type f ! -name .gitignore -printf '%P ' 2> /dev/null)"
+    [[ -n "$mine_pubs" ]] && printf '%s\n' "$mine_pubs"
+    return 0
 }
 
-# modeOf_secretsExpose <name> <env|file> [<at>]
-modeOf_secretsExpose() {
+# modeOf_secretsKey <add|wrap|rotate|rm> ...
+modeOf_secretsKey() {
     secretsAssertReady
-    secretNameAssert "${1:-}"
-    [[ -f "$ssm_secrets_dir/$1" ]] || die "no such secret: $ssm_secrets_dir/$1"
-    secretKindAssert "${2:-}"
-    if [[ -n "${3:-}" ]]; then
-        [[ "$2" == file ]] || die "only a file is linked somewhere, an env has no path"
-        secretTargetAssert "$3"
-    fi
-    secretLinksDrop "$1" "$2"
-    entriesSet "$1" "$2" "${3:-}" || die "failed to update .sops.yaml"
-    if [[ "$2" == env ]]; then
-        printLog "the variables of $ssm_secrets_dir/$1 are exported in the sandbox from the next \`sbx-shell nix-develop\` on"
+    local mode="${1:-}"
+    (( $# )) && shift
+    case "$mode" in
+        add) secretsKeyAdd "$@" ;;
+        wrap) secretsKeyWrap "$@" ;;
+        rotate) secretsKeyRotate "$@" ;;
+        rm) secretsKeyRm "$@" ;;
+        *) die "usage: ssm secrets key <add|wrap|rotate|rm> ..." ;;
+    esac
+}
+
+# a new key in the rosters of the stores (default all). generated and wrapped here, or only its
+# public half with --pub for one held elsewhere (eg. CI)
+# secretsKeyAdd <name> [--pub <key>] [--gpg <fingerprint>]... [--passphrase] [--to <store>]...
+secretsKeyAdd() {
+    keyOptionsParse "$@"
+    local name="${key_opt_args[0]:-}" pub store
+    keyNameIs "$name" || die "a key needs a name of A-Z, a-z, 0-9, _, . and -: '$name'"
+    ! rosterPubOf "$name" > /dev/null || die "there already is a key named '$name'"
+    local -a stores=("${key_opt_to[@]}")
+    (( ${#stores[@]} )) || mapfile -t stores < <(storesRead)
+    for store in "${stores[@]}"; do
+        [[ -f "$ssm_root/$ssm_secrets_dir/$store.recipients" ]] || die "there is no store '$store'"
+    done
+
+    if [[ -n "$key_opt_pub" ]]; then
+        (( ${#key_opt_gpg[@]} == 0 && ! key_opt_passphrase )) || die "a key added by its public half is wrapped by whoever holds it, not here"
+        agePubIs "$key_opt_pub" || die "not an age public key: '$key_opt_pub'"
+        pub="$key_opt_pub"
     else
-        printLog "$ssm_secrets_dir/$1 is at /run/nyx-secrets/$1${3:+" and linked at $3"} in the sandbox from the next \`sbx-shell nix-develop\` on"
+        local fingerprint
+        keyWrapDefaults
+        for fingerprint in "${key_opt_gpg[@]}"; do
+            [[ ! -e "$ssm_root/$ssm_secrets_dir/keys/gpg_$fingerprint" ]] || die "$ssm_secrets_dir/keys/gpg_$fingerprint exists, that gpg key has a key here already"
+        done
+        [[ "$key_opt_passphrase" == 0 || ! -e "$ssm_root/$ssm_secrets_dir/keys/pass_$name" ]] || die "$ssm_secrets_dir/keys/pass_$name exists"
+        keyGenerate || exit 1
+        for fingerprint in "${key_opt_gpg[@]}"; do keyWrapGpg "$key_new_file" "$fingerprint" || exit 1; done
+        (( key_opt_passphrase )) && { keyWrapPassphrase "$key_new_file" "$name" || exit 1; }
+        rm -f -- "$key_new_file"
+        pub="$key_new_pub"
     fi
-}
+    for store in "${stores[@]}"; do
+        rosterAdd "$store" "$name" "$pub" || die "failed to add '$name' to the $store store"
+    done
+    printLog "added '$name' to: ${stores[*]}"
 
-# modeOf_secretsHide <name> [<env|file>]
-modeOf_secretsHide() {
-    secretsAssertReady
-    secretNameAssert "${1:-}"
-    [[ -z "${2:-}" ]] || secretKindAssert "$2"
-    [[ -n "$(entriesRead "$1")" ]] || die "$ssm_secrets_dir/$1 isn't listed in the _entries of .sops.yaml"
-    secretLinksDrop "$1" "${2:-}"
-    entriesDrop "$1" "${2:-}" || die "failed to update .sops.yaml"
-    local what="in the sandbox"
-    [[ -n "${2:-}" ]] && what="a sandbox $2"
-    printLog "$ssm_secrets_dir/$1 is no longer $what from the next entry on"
-}
-
-# modeOf_secretsRm <name>
-modeOf_secretsRm() {
-    secretsAssertReady
-    secretNameAssert "${1:-}"
-    local path="$ssm_secrets_dir/$1"
-    [[ -f "$path" ]] || die "no such secret: $path"
-    gum confirm --default=false "delete $path?" || return 0
-    rm -f -- "$path" || die "failed to delete $path"
-    fileLineDrop "$ssm_secrets_dir/.gitignore" "!/$1"
-    secretLinksDrop "$1"
-    entriesDrop "$1" || printWarn "failed to remove it from the _entries of .sops.yaml"
-    printLog "deleted $path. it's still in the history, rotate what it held if that matters"
-}
-
-modeOf_secretsList() {
-    secretsAssertReady
-    local -a files=()
-    mapfile -t files < <(secretsRead)
-    if (( ${#files[@]} == 0 )); then
+    # no store holds anything yet, there's nothing to re-encrypt
+    local data
+    for data in "$ssm_root/$ssm_secrets_dir"/*.age; do [[ -f "$data" ]] && break; data=""; done
+    [[ -n "$data" ]] || return 0
+    # someone else's key: the stores can be re-encrypted for it right away. your own new key can't
+    # open what's there, someone who can does it (any `secretspec set` or `ssm secrets refresh`)
+    if [[ -n "$key_opt_pub" ]] && gum confirm "re-encrypt the stores now so '$name' opens them?"; then
+        storesRefresh "${stores[@]}" || exit 1
+    else
         # shellcheck disable=SC2016
-        printLog 'no secrets yet, add one with `ssm secrets edit <name>`'
-        return 0
+        printLog 'the stores are re-encrypted for it by the next `secretspec set` or `ssm secrets refresh` of someone who can open them'
     fi
-    local file state sandbox kind target
-    printf '%-28s %-10s %s\n' "secret" "state" "sandbox"
-    for file in "${files[@]}"; do
-        state="PLAINTEXT"
-        secretIsEncrypted "$ssm_secrets_dir/$file" && state="encrypted"
-        sandbox=
-        while read -r kind target; do
-            sandbox+="${sandbox:+", "}$kind${target:+" at $target"}"
-        done < <(entriesRead "$file")
-        printf '%-28s %-10s %s\n' "$file" "$state" "${sandbox:-"-"}"
-    done
 }
 
-# re-encrypts every secret's data key for the recipients .sops.yaml lists now
-modeOf_secretsRekey() {
+# more copies of your key: for another gpg key of yours (its public key has to be in the keyring)
+# or with a passphrase
+# secretsKeyWrap [--gpg <fingerprint>]... [--passphrase]
+secretsKeyWrap() {
+    keyOptionsParse "$@"
+    (( ${#key_opt_gpg[@]} || key_opt_passphrase )) || die "wrap it for --gpg <fingerprint> or with --passphrase"
+    keyUnlock || exit 1
+    local name fingerprint
+    name="$(rosterNameOf "$ssm_key_pub")" || die "your key isn't in any roster"
+    for fingerprint in "${key_opt_gpg[@]}"; do keyWrapGpg "$ssm_key_file" "$fingerprint" || exit 1; done
+    (( key_opt_passphrase )) && { keyWrapPassphrase "$ssm_key_file" "$name" || exit 1; }
+    printLog "wrapped your key '$name' again, commit $ssm_secrets_dir/keys"
+}
+
+# replaces your key: a new one in every roster, the stores re-encrypted, your wrapped copies
+# renewed. the old one still opens every old version in the history
+secretsKeyRotate() {
+    (( $# == 0 )) || die "rotate replaces your own key, others rotate theirs (or re-add a key held elsewhere)"
+    keyUnlock || exit 1
+    local name old_pub="$ssm_key_pub" store file fingerprint
+    name="$(rosterNameOf "$old_pub")" || die "your key isn't in any roster"
+    gum confirm --default=false "replace your key '$name' and re-encrypt every store it's in?" || return 0
+    keyGenerate || exit 1
+
+    # your copies: every gpg_ file of a key in this keyring and your pass_ file
+    local -a fingerprints=()
+    while IFS= read -r file; do fingerprints+=("${file##*/gpg_}"); done < <(keyGpgFilesMine)
+    local passphrase=0
+    [[ -f "$ssm_root/$ssm_secrets_dir/keys/pass_$name" ]] && passphrase=1
+
+    local -a stores=()
+    while IFS= read -r store; do
+        grep -qxF -- "$old_pub" "$ssm_root/$ssm_secrets_dir/$store.recipients" && stores+=("$store")
+    done < <(storesRead)
+    for store in "${stores[@]}"; do
+        rosterSwap "$store" "$old_pub" "$key_new_pub" || die "failed to update the $store roster"
+    done
+    # decrypted with the old key, encrypted to the rosters with the new one
+    storesRefresh "${stores[@]}" || die "not every store was re-encrypted, the old key still opens them: put $old_pub back in the rosters"
+    for fingerprint in "${fingerprints[@]}"; do keyWrapGpg "$key_new_file" "$fingerprint" || exit 1; done
+    (( passphrase )) && { keyWrapPassphrase "$key_new_file" "$name" || exit 1; }
+    mv -f -- "$key_new_file" "$ssm_key_file"
+    ssm_key_pub="$key_new_pub"
+    printLog "your key '$name' is replaced. wrapped copies for gpg keys not in this keyring still hold the old one, rewrap them from there or delete them"
+}
+
+# takes a key out of every roster, deletes its pass_ file and re-encrypts the stores without it
+# secretsKeyRm <name>
+secretsKeyRm() {
+    local name="${1:-}" pub store
+    pub="$(rosterPubOf "$name")" || die "there is no key named '$name'"
+    gum confirm --default=false "remove '$name' from every store?" || return 0
+    keyUnlock || exit 1
+    [[ "$pub" != "$ssm_key_pub" ]] || gum confirm --default=false "'$name' is your key, you won't open the stores anymore. go on?" || return 0
+    local -a stores=()
+    while IFS= read -r store; do
+        grep -qxF -- "$pub" "$ssm_root/$ssm_secrets_dir/$store.recipients" && stores+=("$store")
+    done < <(storesRead)
+    for store in "${stores[@]}"; do
+        rosterDrop "$store" "$pub" || die "failed to update the $store roster"
+    done
+    if [[ -f "$ssm_root/$ssm_secrets_dir/keys/pass_$name" ]]; then
+        rm -f -- "$ssm_root/$ssm_secrets_dir/keys/pass_$name"
+        fileLineDrop "$ssm_root/$ssm_secrets_dir/keys/.gitignore" "!/pass_$name"
+    fi
+    storesRefresh "${stores[@]}" || die "'$name' is out of the rosters but still opens the stores above, run \`ssm secrets refresh\`"
+    printLog "removed '$name'. delete their gpg_ files in $ssm_secrets_dir/keys if they had any, and change the secrets they could read"
+}
+
+# runs <cmd> with your key in AGE_IDENTITY, for secretspec on the host. a child, not exec,
+# so the unwrapped key is cleaned up once it's done
+# modeOf_secretsWith <cmd>...
+modeOf_secretsWith() {
     secretsAssertReady
-    local -a files=()
-    mapfile -t files < <(secretsRead)
-    local file rc=0
-    for file in "${files[@]}"; do
-        if ! secretIsEncrypted "$ssm_secrets_dir/$file"; then
-            printWarn "$ssm_secrets_dir/$file isn't sops encrypted, skipping"
-            continue
-        fi
-        sops updatekeys --yes "$ssm_secrets_dir/$file" || { printErr "failed to rekey $ssm_secrets_dir/$file"; rc=1; }
-    done
-    (( rc == 0 )) || exit 1
-    printLog "done. a removed recipient still knows what it could read, rotate those secrets"
+    (( $# )) || die "usage: ssm secrets with <cmd>..., eg. ssm secrets with secretspec set API_TOKEN"
+    keyUnlock || exit 1
+    local rc=0
+    AGE_IDENTITY="$(< "$ssm_key_file")" "$@" || rc=$?
+    exit "$rc"
 }
 
-# fails if anything in the secrets directory could be committed as plaintext. age encrypted
-# files (eg. a passphrase wrapped key) pass as well
+# modeOf_secretsStore <store>: a new store with you in its roster
+modeOf_secretsStore() {
+    secretsAssertReady
+    local store="${1:-}"
+    storeNameIs "$store" || die "a store needs a name of A-Z, a-z, 0-9, _ and -: '$store'"
+    [[ ! -e "$ssm_root/$ssm_secrets_dir/$store.recipients" ]] || die "there is a $store store already"
+    keyUnlock || exit 1
+    local name
+    name="$(rosterNameOf "$ssm_key_pub")" || name="$(keyNameDefault)"
+    storeCreate "$ssm_root" "$store" || die "failed to create the $store store"
+    rosterAdd "$store" "$name" "$ssm_key_pub" || die "failed to add your key to the $store store"
+    printLog "created the $store store with your key in it. use it from a profile in secretspec.toml:"
+    printf '    [profiles.%s.defaults]\n    providers = ["%s"]\n' "$store" "$store" >&2
+    # shellcheck disable=SC2016
+    printLog 'add others with `ssm secrets key add <name> --to '"$store"'`'
+}
+
+# fails if anything in the secrets directory could be committed as plaintext
 modeOf_secretsCheck() {
     secretsAssertReady
-    local -a files=()
-    mapfile -t files < <(secretsRead)
-    local file path rc=0
-    for file in "${files[@]}"; do
-        path="$ssm_secrets_dir/$file"
-        secretIsEncrypted "$path" && continue
-        case "$(head -c 64 -- "$path" | head -n 1 | tr -d '\0')" in
-            "age-encryption.org/v1"|"-----BEGIN AGE ENCRYPTED FILE-----") continue ;;
+    local file relative head rc=0
+    while IFS= read -r -d '' file; do
+        relative="${file#"$ssm_root/"}"
+        head="$(head -c 64 -- "$file" | head -n 1 | tr -d '\0')"
+        case "${file##*/}" in
+            .gitignore) continue ;;
+            *.recipients)
+                if grep -qv -e '^#' -e '^$' -e '^age1[0-9a-z]\{58\}$' -e '^ssh-' -- "$file"; then
+                    printErr "$relative has lines that aren't public keys or comments"
+                    rc=1
+                fi
+                continue
+                ;;
+            gpg_*) [[ "$head" == "-----BEGIN PGP MESSAGE-----" ]] && continue ;;
+            *) [[ "$head" == "-----BEGIN AGE ENCRYPTED FILE-----" || "$head" == "age-encryption.org/v1" ]] && continue ;;
         esac
-        printErr "$path is not encrypted"
+        printErr "$relative is not encrypted"
         rc=1
-    done
-    while IFS= read -r file; do
-        [[ -z "$file" || -f "$ssm_root/$file" ]] || printWarn "the _entries of .sops.yaml list $file which doesn't exist"
-    done < <(yq -r '(._entries // []) | .[] | .file // ""' "$ssm_root/.sops.yaml" | sort -u)
+    done < <(find "$ssm_root/$ssm_secrets_dir" -type f -print0)
     (( rc == 0 )) || exit 1
-    printLog "every file in $ssm_secrets_dir/ is encrypted"
+    printLog "everything in $ssm_secrets_dir/ is encrypted"
 }
 
 main "$@"

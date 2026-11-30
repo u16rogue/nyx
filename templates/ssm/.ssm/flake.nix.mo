@@ -63,7 +63,7 @@
             {{#flake_devshell_frags}}
                 {{.}} = pkgs.mkShellNoCC {
                     inputsFrom = lib.attrValues shells;
-                    packages = with pkgs; [ nil bash-language-server shellcheck lua-language-server sops age ];
+                    packages = with pkgs; [ nil bash-language-server shellcheck lua-language-server secretspec age ];
                     shellHook = /*bash*/ ''
                         export NIX_FRAGMENT="{{.}}"
                         export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj.toml:$PWD/.jj/local.toml"
@@ -101,7 +101,7 @@
         {{#flake_devshell_frags}}
             {{.}} = pkgs.mkShellNoCC {
                 inputsFrom = lib.attrValues shells;
-                packages = with pkgs; [ git jujutsu nil bash-language-server shellcheck lua-language-server sops age ];
+                packages = with pkgs; [ git jujutsu nil bash-language-server shellcheck lua-language-server secretspec age ];
                 shellHook = /*bash*/ ''
                     export NIX_FRAGMENT="{{.}}"
                     export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj.toml:$PWD/.jj/local.toml"

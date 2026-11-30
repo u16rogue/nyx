@@ -14,7 +14,7 @@
 !/.nyx-sbx/dev-hook.sh
 !/.nyx-sbx/share/
 
-!/.sops.yaml
+!/secretspec.toml
 !/secrets/
 
 !/scripts/

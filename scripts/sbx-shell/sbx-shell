@@ -58,17 +58,21 @@ $prog_name [...args] <mode> [...mode args]
         in every mode, .nyx-sbx/share/ is mounted read-write if present; the
         rest of .nyx-sbx stays hidden.
         the startup script is mounted at /run/nyx-sbx-init.
-        if .sops.yaml has an \`_entries\` list (sops ignores it), each entry
-        names a sops encrypted \`file\` of the project and what it is to the
-        sandbox: \`as: env\` exports its NAME=value lines into the shell,
-        \`as: file\` makes it a file, symlinked at \`at\` if given. paths are
-        relative to the project and without whitespace. after confirming,
-        each file is decrypted on the host (the keys never enter the
-        sandbox) and its plaintext is mounted read-only at
-        /run/nyx-secrets/<file name>, with NYX_SECRETS_DIR set to that
-        directory, so the tree never holds the plaintext. a secret that
-        can't be decrypted is skipped with a warning.
-        ex: \`_entries: [{ file: secrets/web.env, as: env }]\`
+        if the project has a secretspec.toml, your key for its secrets is
+        unwrapped on the host and handed in: secrets/keys/gpg_<fingerprint>
+        for a gpg key in your keyring, else secrets/keys/pass_<name> (named
+        by NYX_SECRETS_KEY or picked) with its passphrase. it has to hold
+        exactly one age key, only that crosses, mounted read-only at
+        /run/nyx-sbx-age-key with SOPS_AGE_KEY_FILE pointing at it and
+        AGE_IDENTITY set to it, so secretspec (and age, sops) inside open
+        everything it opens. the secrets of the default profile are then
+        exported into the dev environment (\`secretspec export\`), before
+        .nyx-sbx/dev-hook.sh. a file is used silently once you trusted it:
+        the first time its public key is shown and the file's hash is kept
+        in the context's trust (see trust).
+    trust [list|rm <hash>]
+        list what the working directory's context trusts (the secrets keys
+        it unwraps without asking), or take one back by its hash.
     gc
         garbage collect stale backlinks and unreferenced contexts. preserves
         contexts with missing backlink directories or inspection errors.
@@ -1238,121 +1242,79 @@ prepareDevEnvironment() {
 }
 
 # Project secrets
-# The project's secrets are sops files, `.sops.yaml` says who can decrypt them. Its `_entries` list
-# (ignored by sops) says what each one is to the sandbox:
-#     - file: secrets/web.env        - file: secrets/aws_credentials
-#       as: env                        as: file
-#                                      at: api/.aws/credentials
-# It is only ever read as data. Each listed file is decrypted here on the host, where the keys
-# are, and only the plaintext crosses: it's held by a descriptor to an already unlinked file in a
-# memory backed directory and bound read-only at /run/nyx-secrets/<file name>. What an entry does
-# with it happens inside the sandbox, through the returned script: `env` exports its NAME=value
-# lines, `file` links it at `at`, so the project tree only ever holds a pointer.
-# Malformed entries are an error, a secret that can't be decrypted only a warning.
-secretMountsPrepare() {
-    local config="$1"
-    local -n secret_bwrap_args="$2" secret_init_script="$3"
-    secret_init_script=
-    if [[ -L "$config" || ! -f "$config" || ! -r "$config" ]]; then
-        printWarn "sops config isn't a readable, non-symlink file, entering without the project secrets: $config"
-        return 0
-    fi
-    # Without yq there is no telling whether anything is listed.
-    if ! command -v yq &> /dev/null; then
-        printWarn "yq is unavailable, entering without the project secrets"
+# The project's secrets are SecretSpec's (secretspec.toml), age encrypted to the public keys in
+# its recipients files. Everyone's private key is in the repo as well, wrapped by its owner
+# alone: secrets/keys/gpg_<fingerprint> for a gpg key, secrets/keys/pass_<name> with a
+# passphrase. The file names are the whole convention, nothing else is read. The user's key is a
+# gpg_ file whose fingerprint has a secret key in their keyring, else the pass_ file
+# NYX_SECRETS_KEY names or they pick. It's unwrapped here and handed into the sandbox, where
+# secretspec runs: SOPS_AGE_KEY_FILE points at it, the startup script exports AGE_IDENTITY and then
+# every secret of the default profile (`secretspec export`) into the dev environment.
+# Whatever runs inside can decrypt everything that key opens, that is the user's choice.
+# The sandbox can write secrets/keys, so a file there can be a replay of anything that was ever
+# encrypted to the user. Only a plaintext that is exactly one age key is used and only that one
+# line crosses, and a file is only unwrapped silently once the user trusted its hash for the
+# context (<context>/trust/secret-keys). Nothing here is fatal, the sandbox is entered without
+# the key instead.
+
+# Prints <text> without control characters, it comes from the sandbox and goes to the terminal.
+textPrintable() {
+    LC_ALL=C tr -cd '[:print:]' <<< "$1"
+}
+
+secretKeyPrepare() {
+    local context_path="$1"
+    local -n key_bwrap_args="$2" key_init_script="$3"
+    key_init_script=
+    local keys_dir="$PWD/secrets/keys"
+    [[ -d "$keys_dir" && ! -L "$keys_dir" ]] || return 0
+    if ! command -v age-keygen &> /dev/null; then
+        printWarn "age is unavailable, entering without your secrets key"
         return 0
     fi
 
-    local entries_tag entries separator=$'\x1f'
-    # shellcheck disable=SC2016
-    if ! entries_tag="$(yq -r '._entries | tag' "$config")" \
-        || ! entries="$(SEP="$separator" yq -r '(._entries // []) | .[] | [.file // "", .as // "", .at // ""] | join(strenv(SEP))' "$config")";
-    then
-        printErr "failed to read _entries from $config"
-        return 1
-    fi
-    [[ "$entries_tag" == '!!null' ]] && return 0
-    if [[ "$entries_tag" != '!!seq' ]]; then
-        printErr "_entries in $config must be a list"
-        return 1
-    fi
-
-    # Parallel per entry, `files` maps each distinct file to its name under /run/nyx-secrets.
-    local -a entry_files=() entry_kinds=() entry_targets=()
-    local -A files=() seen_names=()
-    local entry file kind target fields name resolved
-    while IFS= read -r entry; do
-        [[ -z "$entry" ]] && continue
-        fields="${entry//[^$separator]/}"
-        IFS="$separator" read -r file kind target <<< "$entry"
-        if (( ${#fields} != 2 )) || [[ -z "$file" || "$file" =~ [[:space:]] || "$target" =~ [[:space:]] ]]; then
-            printErr "$config: an entry of _entries needs a 'file', paths can't contain whitespace"
-            return 1
-        fi
-        if [[ "$kind" != env && "$kind" != file ]]; then
-            printErr "$config: 'as' of $file must be env or file"
-            return 1
-        fi
-        if [[ "$kind" == env && -n "$target" ]]; then
-            printErr "$config: 'at' of $file only applies to 'as: file'"
-            return 1
-        fi
-        for resolved in "$file" ${target:+"$target"}; do
-            if [[ "$resolved" == /* || "$resolved" == -* || "/$resolved/" == */../* ]]; then
-                printErr "$config: must be a path inside the project: $resolved"
-                return 1
-            fi
+    # The candidates, in order: every gpg_ file this keyring can open, then the chosen pass_ file.
+    local -a candidates=()
+    local file fingerprint
+    if command -v gpg &> /dev/null; then
+        for file in "$keys_dir"/gpg_*; do
+            [[ -f "$file" && ! -L "$file" ]] || continue
+            fingerprint="${file##*/gpg_}"
+            [[ "$fingerprint" =~ ^[0-9A-Fa-f]{40}$ ]] || continue
+            gpg --with-colons --list-secret-keys -- "$fingerprint" &> /dev/null && candidates+=("$file")
         done
-        if [[ "$target" == "$ctxlink_marker_name" || "$target" == "$ctxlink_marker_name/"* ]]; then
-            printErr "$config: 'at' of $file can't be inside $ctxlink_marker_name"
-            return 1
-        fi
-        if [[ -z "${files[$file]:-}" ]]; then
-            name="${file##*/}"
-            if [[ -n "${seen_names[$name]:-}" ]]; then
-                printErr "$config: $file and ${seen_names[$name]} would both be /run/nyx-secrets/$name"
-                return 1
-            fi
-            if [[ ! -e "$PWD/$file" ]]; then
-                printWarn "secret doesn't exist, skipping: $file"
-                continue
-            fi
-            if ! resolved="$(realpath -e -- "$PWD/$file")" || [[ "$resolved" != "$PWD/"* || ! -f "$resolved" || ! -r "$resolved" ]]; then
-                printErr "$config: must be a readable file inside the project: $file"
-                return 1
-            fi
-            seen_names["$name"]="$file"
-            files["$file"]="$name"
-        fi
-        entry_files+=("$file")
-        entry_kinds+=("$kind")
-        entry_targets+=("$target")
-    done <<< "$entries"
-    (( ${#entry_files[@]} )) || return 0
-
-    # Nothing below is fatal, the sandbox is entered without the secrets instead.
-    if ! command -v sops &> /dev/null; then
-        printWarn "sops is unavailable, entering without the project secrets"
-        return 0
     fi
-    if [[ ! -t 0 || ! -t 2 ]]; then
-        printWarn "not a terminal, entering without the project secrets"
-        return 0
+    if (( ${#candidates[@]} == 0 )); then
+        local -a passes=()
+        for file in "$keys_dir"/pass_*; do
+            [[ -f "$file" && ! -L "$file" ]] && passes+=("$file")
+        done
+        if [[ -n "${NYX_SECRETS_KEY:-}" ]]; then
+            file="$keys_dir/pass_$NYX_SECRETS_KEY"
+            if [[ "$NYX_SECRETS_KEY" == */* || ! -f "$file" || -L "$file" ]]; then
+                printWarn "NYX_SECRETS_KEY=$(textPrintable "$NYX_SECRETS_KEY") names no secrets/keys/pass_ file, entering without your secrets key"
+                return 0
+            fi
+            candidates+=("$file")
+        elif (( ${#passes[@]} )) && [[ -t 0 && -t 2 ]]; then
+            local i answer
+            printLog "none of secrets/keys/gpg_* is for a gpg key here, the passphrase wrapped keys are:"
+            for i in "${!passes[@]}"; do
+                printf '    %d) %s\n' "$(( i + 1 ))" "$(textPrintable "${passes[i]##*/pass_}")" >&2
+            done
+            read -rp "which one is yours? [number, empty for none]: " answer || answer=""
+            if [[ "$answer" =~ ^[0-9]+$ ]] && (( answer >= 1 && answer <= ${#passes[@]} )); then
+                candidates+=("${passes[answer - 1]}")
+            fi
+        fi
     fi
-    local i
-    printLog "secrets listed in $config:"
-    for i in "${!entry_files[@]}"; do
-        printf '    %-4s %s%s\n' "${entry_kinds[i]}" "${entry_files[i]}" "${entry_targets[i]:+" -> ${entry_targets[i]}"}" >&2
-    done
-    local answer
-    read -rp "decrypt them into the sandbox? [y/*]: " answer
-    if [[ "$answer" != y ]]; then
-        printLog "entering without the project secrets"
+    if (( ${#candidates[@]} == 0 )); then
+        printLog "none of the keys in secrets/keys is yours, entering without one"
         return 0
     fi
 
     # The plaintext only ever touches memory.
-    local candidate stage_dir=
+    local candidate stage_dir=""
     for candidate in "${XDG_RUNTIME_DIR:-}" /dev/shm; do
         if [[ -n "$candidate" && -d "$candidate" && -w "$candidate" && "$(stat -f -c %T -- "$candidate" 2> /dev/null)" =~ ^(tmpfs|ramfs)$ ]]; then
             stage_dir="$candidate"
@@ -1360,63 +1322,172 @@ secretMountsPrepare() {
         fi
     done
     if [[ -z "$stage_dir" ]]; then
-        printWarn "no memory backed directory (XDG_RUNTIME_DIR, /dev/shm) to decrypt into, entering without the project secrets"
+        printWarn "no memory backed directory (XDG_RUNTIME_DIR, /dev/shm) to unwrap into, entering without your secrets key"
         return 0
     fi
 
-    local plain secret_fd
-    local -A mounted=()
-    for file in "${!files[@]}"; do
-        if ! plain="$(mktemp -- "$stage_dir/nyx-sbx-secret.XXXXXX")"; then
-            printWarn "failed to create a temporary file, skipping: $file"
+    local trust_file="$context_path/trust/secret-keys"
+    # set once a key of yours failed, its reason mustn't scroll away under the dev-hook's zellij
+    local key_failed=0
+    local relative content hash trusted plain unwrap_error line key_line key_count pub key_fd
+    for file in "${candidates[@]}"; do
+        relative="secrets/keys/${file##*/}"
+        # Read once, the same bytes are hashed and unwrapped. A wrapped key is a few hundred bytes.
+        if (( $(stat -c %s -- "$file") > 65536 )) || ! content="$(< "$file")"; then
+            key_failed=1
+            printWarn "$(textPrintable "$relative") isn't a wrapped key, skipping it"
             continue
         fi
-        # Open, then unlink: the descriptor is all that's left of it.
-        if sops --decrypt "$file" > "$plain" && exec {secret_fd}< "$plain"; then
-            secret_bwrap_args+=(--perms 0400 --ro-bind-data "$secret_fd" "/run/nyx-secrets/${files[$file]}")
-            mounted["$file"]=1
-        else
-            printWarn "couldn't decrypt, skipping: $file"
+        hash="$(printf '%s' "$content" | sha256sum | cut -d ' ' -f 1)"
+        trusted=0
+        [[ -f "$trust_file" ]] && grep -q "^$hash " -- "$trust_file" && trusted=1
+        if (( ! trusted )) && [[ ! -t 0 || ! -t 2 ]]; then
+            printWarn "$(textPrintable "$relative") isn't trusted yet and this is no terminal to ask in, skipping it"
+            continue
         fi
-        rm -f -- "$plain"
-    done
-    (( ${#mounted[@]} )) || return 0
-    secret_bwrap_args+=(--setenv NYX_SECRETS_DIR /run/nyx-secrets)
-    printLog "decrypted ${#mounted[@]} secret(s) into /run/nyx-secrets"
 
-    for i in "${!entry_files[@]}"; do
-        [[ -n "${mounted[${entry_files[i]}]:-}" ]] || continue
-        plain="/run/nyx-secrets/${files[${entry_files[i]}]}"
-        if [[ "${entry_kinds[i]}" == env ]]; then
-            printf -v secret_init_script '%snyxSecretExport %q\n' "$secret_init_script" "$plain"
-        elif [[ -n "${entry_targets[i]}" ]]; then
-            printf -v secret_init_script '%snyxSecretLink %q %q\n' "$secret_init_script" "$plain" "$PWD/${entry_targets[i]}"
+        plain="$(mktemp -- "$stage_dir/nyx-sbx-secret.XXXXXX")" || { printWarn "failed to create a temporary file"; return 0; }
+        unwrap_error=""
+        if [[ "$file" == */gpg_* ]]; then
+            # gpg warns on stderr even when it succeeds (eg. homedir permissions), only its status counts
+            local gpg_output
+            if ! gpg_output="$(gpg --quiet --decrypt <<< "$content" 2>&1 > "$plain")"; then
+                unwrap_error="${gpg_output:-"gpg failed"}"
+            fi
+        else
+            printLog "unwrapping $(textPrintable "$relative") with its passphrase"
+            age --decrypt <<< "$content" > "$plain" || unwrap_error="wrong passphrase or not an age file"
         fi
-    done
-    # Runs inside the sandbox. The values are exported from the mounted file there, as arguments
-    # they'd be in the host's process list and in the enter script. Lines are taken literally as
-    # NAME=value. Only a missing path or a previous secret link is (re)placed by a link.
-    # shellcheck disable=SC2016
-    [[ -n "$secret_init_script" ]] && secret_init_script='nyxSecretExport() {
-    local line
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] && export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"
-    done < "$1"
-}
-nyxSecretLink() {
-    if [[ -L "$2" ]]; then
-        if [[ "$(readlink -- "$2")" != /run/nyx-secrets/* ]]; then
-            echo "[warn] $2 is a symlink to something else, not linking the secret" >&2
+        # Exactly one age key, nothing but comments around it.
+        key_line=""
+        key_count=0
+        if [[ -z "$unwrap_error" ]]; then
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                line="${line%$'\r'}"
+                [[ -z "$line" || "$line" == \#* ]] && continue
+                if [[ "$line" =~ ^AGE-SECRET-KEY-1[0-9A-Z]{58}$ ]]; then
+                    key_line="$line"
+                    (( key_count += 1 ))
+                else
+                    key_count=2
+                    break
+                fi
+            done < "$plain"
+            (( key_count == 1 )) || unwrap_error="it doesn't hold exactly one age key, it's not a key of this project"
+        fi
+        if [[ -n "$unwrap_error" ]]; then
+            rm -f -- "$plain"
+            key_failed=1
+            printWarn "couldn't use $(textPrintable "$relative"):"
+            printf '    %s\n' "$(textPrintable "${unwrap_error//$'\n'/ }")" >&2
+            continue
+        fi
+        # Only the key line crosses. Open, then unlink: the descriptor is all that's left of it.
+        printf '%s\n' "$key_line" > "$plain"
+        pub="$(age-keygen -y "$plain" 2> /dev/null)" || pub=""
+        if [[ ! "$pub" =~ ^age1[0-9a-z]{58}$ ]]; then
+            rm -f -- "$plain"
+            key_failed=1
+            printWarn "couldn't derive the public key of $(textPrintable "$relative"), skipping it"
+            continue
+        fi
+
+        if (( ! trusted )); then
+            local roster
+            local -a rosters=()
+            for roster in "$PWD"/secrets/*.recipients; do
+                [[ -f "$roster" ]] && grep -qxF -- "$pub" "$roster" && rosters+=("$(textPrintable "secrets/${roster##*/}")")
+            done
+            printLog "$(textPrintable "$relative") unwraps to the age key"
+            printf '        %s\n' "$pub" >&2
+            if (( ${#rosters[@]} )); then
+                printf '      it is in: %s\n' "${rosters[*]}" >&2
+            else
+                printf '      it is in none of secrets/*.recipients, it is no key of this project\n' >&2
+            fi
+            local answer
+            read -rp "trust it for this sandbox context? [y/*]: " answer || answer=""
+            if [[ "$answer" != y ]]; then
+                rm -f -- "$plain"
+                printLog "not trusted, skipping it"
+                continue
+            fi
+            if ! { mkdir -p -- "${trust_file%/*}" && printf '%s %s\n' "$hash" "$relative" >> "$trust_file"; }; then
+                printWarn "failed to remember the trust in $trust_file, it's asked again next time"
+            fi
+        fi
+
+        if ! exec {key_fd}< "$plain"; then
+            rm -f -- "$plain"
+            printWarn "failed to open the unwrapped key"
             return 0
         fi
-    elif [[ -e "$2" ]]; then
-        echo "[warn] $2 exists and is not a secret link, not linking the secret" >&2
+        rm -f -- "$plain"
+        key_bwrap_args+=(                                             \
+            --perms 0400 --ro-bind-data "$key_fd" /run/nyx-sbx-age-key \
+            --setenv SOPS_AGE_KEY_FILE /run/nyx-sbx-age-key            \
+        );
+        # Runs inside, after the devshell environment (secretspec comes from it) and before the
+        # hook: every secret of the default profile is exported into the dev environment.
+        # `export --format shell` quotes the values, `as_path` files stay in the sandbox's /tmp.
+        # A missing secret fails the whole export, the reason stays readable before any hook.
+        # shellcheck disable=SC2034,SC2016 # returned through a nameref, expands in the sandbox
+        key_init_script='export AGE_IDENTITY="$(< /run/nyx-sbx-age-key)"
+if ! command -v secretspec &> /dev/null; then
+    echo "[warn] secretspec isn'"'"'t in the devshell, the secrets aren'"'"'t loaded" >&2
+elif nyx_sbx_secrets="$(secretspec export --format shell)"; then
+    eval "$nyx_sbx_secrets"
+    echo "[log] loaded $(grep -c "^export " <<< "$nyx_sbx_secrets") secret(s) from secretspec" >&2
+else
+    echo "[warn] \`secretspec export\` failed (see \`secretspec check\`), the secrets aren'"'"'t loaded" >&2
+    [[ -t 0 && -t 2 ]] && read -rp "press enter to continue " _
+fi
+unset nyx_sbx_secrets'
+        printLog "unlocked $(textPrintable "$relative") ($pub) into the sandbox"
         return 0
+    done
+    printLog "entering without your secrets key"
+    if (( key_failed )) && [[ -t 0 && -t 2 ]]; then
+        read -rp "press enter to continue " _ || true
     fi
-    ln -sfn -- "$1" "$2" || echo "[warn] failed to link the secret at $2" >&2
 }
-'"$secret_init_script"'unset -f nyxSecretExport nyxSecretLink'
-    return 0
+
+# trust mode
+# Lists what the working directory's context trusts, `rm <hash>` takes one back.
+modeOf_trust() {
+    shift
+    local PWD
+    if ! PWD="$(pwd -P)"; then
+        printErr "couldn't resolve working directory"
+        exit 1
+    fi
+    local context_id trust_dir
+    context_id="$(resolveCtxlink "$PWD/$ctxlink_marker_name")" || exit 1
+    trust_dir="$NYX_SBX_SHELL_DIR/$context_id/trust"
+    case "${1:-list}" in
+        list)
+            local file
+            for file in "$trust_dir"/*; do
+                [[ -f "$file" ]] || continue
+                printf '%s:\n' "${file##*/}"
+                sed 's/^/    /' -- "$file"
+            done
+            ;;
+        rm)
+            [[ "${2:-}" =~ ^[0-9a-f]{8,64}$ ]] || { printErr "usage: $prog_name trust rm <hash or a prefix of at least 8>"; exit 1; }
+            local file kept removed=0
+            for file in "$trust_dir"/*; do
+                [[ -f "$file" ]] || continue
+                grep -q "^$2" -- "$file" || continue
+                kept="$(grep -v "^$2" -- "$file")" || kept=""
+                printf '%s' "${kept:+"$kept"$'\n'}" > "$file" || { printErr "failed to update $file"; exit 1; }
+                removed=1
+            done
+            (( removed )) || { printErr "nothing trusted starts with $2"; exit 1; }
+            printLog "no longer trusted: $2"
+            ;;
+        *) printErr "usage: $prog_name trust [list|rm <hash>]"; exit 1 ;;
+    esac
 }
 
 # enter mode (default)
@@ -1662,12 +1733,12 @@ $id_gn:x:$id_g:"
         printf -v startup '%s\nexport SHELL=%q\n[[ -n "${NIX_FRAGMENT:-}" ]] || export NIX_FRAGMENT=%q\nset --' \
             "$startup" "$SHELL" "$develop_fragment"
         (( ${#shell_args[@]} > 0 )) && printf -v startup '%s%s' "$startup" "$(printf ' %q' "${shell_args[@]}")"
-        # Decrypt what the project's sops config lists for the sandbox on the host,
-        # after the devshell built so a failed build doesn't cost a passphrase.
-        # The exports and links come before the hook, it may exec.
-        if [[ -e "$PWD/.sops.yaml" || -L "$PWD/.sops.yaml" ]]; then
+        # Unwrap the user's secrets key on the host, after the devshell built so a
+        # failed build doesn't cost a passphrase. The secrets are exported before the
+        # hook, a project doesn't need one for them.
+        if [[ -f "$PWD/secretspec.toml" ]]; then
             local secret_init
-            secretMountsPrepare "$PWD/.sops.yaml" args_for_bwrap secret_init || exit 1
+            secretKeyPrepare "$context_path" args_for_bwrap secret_init
             [[ -n "$secret_init" ]] && printf -v startup '%s\n%s' "$startup" "$secret_init"
         fi
         # Validated and bound above; the hook's own path keeps its errors legible.
@@ -1711,5 +1782,6 @@ case "${1:-enter}" in
     # Scan-coverables dispatch
     scan-coverables) modeOf_scanCoverables "$@" ;;
     gc) modeOf_gc "$@" ;;
+    trust) modeOf_trust "$@" ;;
     *) printErr "unknown command: $1. see \`$prog_name help\`."; exit 1 ;;
 esac
