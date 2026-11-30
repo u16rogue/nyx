@@ -1,0 +1,15 @@
+[mgr]
+prepend_keymap = [
+    { on = [ "<C-w>", "v" ], run = "plugin panes toggle", desc = "Split this tab in two panes, or join them" },
+    { on = [ "<C-w>", "w" ], run = "plugin panes switch", desc = "Move to the other pane" },
+    { on = [ "<C-w>", "<C-w>" ], run = "plugin panes switch", desc = "Move to the other pane" },
+    { on = [ "<C-w>", "h" ], run = "plugin panes switch", desc = "Move to the other pane" },
+    { on = [ "<C-w>", "l" ], run = "plugin panes switch", desc = "Move to the other pane" },
+    { on = [ "<C-w>", "y" ], run = [ "escape --visual", "plugin panes copy" ], desc = "Copy into the other pane" },
+    { on = [ "<C-w>", "m" ], run = [ "escape --visual", "plugin panes move" ], desc = "Move into the other pane" },
+    { on = [ "<C-w>", "p" ], run = "plugin panes preview", desc = "Toggle the preview below the panes" },
+    { on = [ "<C-w>", "t" ], run = "tab_create --current", desc = "New tab" },
+    { on = [ "<C-w>", "c" ], run = "close", desc = "Close this tab" },
+    { on = "]", run = "plugin panes tab-next", desc = "Next tab" },
+    { on = "[", run = "plugin panes tab-prev", desc = "Previous tab" },
+]

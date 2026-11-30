@@ -2,5 +2,14 @@
 .*
 !/.gitignore
 !/config/
+!/config/init.lua
+!/config/keymap.toml
+!/config/plugins/
+!/config/plugins/dirsize.yazi/
+!/config/plugins/dirsize.yazi/main.lua
+!/config/plugins/panes.yazi/
+!/config/plugins/panes.yazi/LICENSE
+!/config/plugins/panes.yazi/main.lua
+!/config/theme.toml
 !/config/yazi.toml
 !/package.nix

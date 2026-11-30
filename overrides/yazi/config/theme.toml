@@ -1,0 +1,12 @@
+# The defaults put blue on light gray and the terminal's foreground on blue, neither is readable with catppuccin mocha.
+[mode]
+normal_main = { fg = "#1e1e2e", bg = "#89b4fa", bold = true }
+normal_alt  = { fg = "#cdd6f4", bg = "#45475a" }
+select_main = { fg = "#1e1e2e", bg = "#f38ba8", bold = true }
+select_alt  = { fg = "#cdd6f4", bg = "#45475a" }
+unset_main  = { fg = "#1e1e2e", bg = "#f38ba8", bold = true }
+unset_alt   = { fg = "#cdd6f4", bg = "#45475a" }
+
+[tabs]
+active   = { fg = "#1e1e2e", bg = "#89b4fa", bold = true }
+inactive = { fg = "#cdd6f4", bg = "#45475a" }
