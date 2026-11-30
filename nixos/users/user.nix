@@ -1,5 +1,5 @@
 { ... }: {
-    nyx.nixos.users.user = {
+    nyx.nixos.users.user = { name, ... }: {
         password = ''
             -----BEGIN AGE ENCRYPTED FILE-----
             YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNzaC1lZDI1NTE5IGwxamN3ZyBhL2Qz
@@ -25,44 +25,39 @@
                 "documents"
                 "projects"
 
-                ".config/dconf" # gtk settings
                 ".local/state/wireplumber" # volumes and default devices
-
-                ".nyx/sbx-shell"
+                ".nyx/sbx-shell" # @scripts/sbx-shell default context store
 
                 ".nyx/app-fake-root/firefox"
                 ".nyx/app-fake-root/monero-gui"
                 ".nyx/app-fake-root/moonlight-stream"
                 ".nyx/app-fake-root/obs-studio"
-                ".nyx/app-fake-root/remmina"
                 ".nyx/app-fake-root/steamguard-cli"
                 ".nyx/app-fake-root/vesktop"
             ];
             partial.directories = [
                 ".cache"
                 ".config/nushell"
-                ".local/share/fish" # history
                 ".local/share/flatpak/db"
                 ".local/state/yazi"
                 ".nyx/app-fake-root/keepassxc" # keepass has nothing important to save
+                ".config/dconf" # gtk settings
 
-                # Caches and logs inside the preserved fake roots. A new one has to be moved out of /persist first,
-                # the mount hides what is there.
-                ".nyx/app-fake-root/firefox/home/user/.cache"
-                ".nyx/app-fake-root/monero-gui/home/user/.cache"
-                ".nyx/app-fake-root/moonlight-stream/home/user/.cache"
-                ".nyx/app-fake-root/obs-studio/home/user/.cache"
-                ".nyx/app-fake-root/obs-studio/home/user/.config/obs-studio/logs"
-                ".nyx/app-fake-root/obs-studio/home/user/.config/obs-studio/profiler_data"
-                ".nyx/app-fake-root/remmina/home/user/.cache"
-                ".nyx/app-fake-root/steamguard-cli/home/user/.cache"
-                ".nyx/app-fake-root/vesktop/home/user/.cache"
-                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/Cache"
-                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/Code Cache"
-                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/DawnGraphiteCache"
-                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/DawnWebGPUCache"
-                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/GPUCache"
-                ".nyx/app-fake-root/vesktop/home/user/.config/vesktop/sessionData/GPUPersistentCache"
+                # sandboxed app temp data
+                ".nyx/app-fake-root/firefox/home/${name}/.cache"
+                ".nyx/app-fake-root/monero-gui/home/${name}/.cache"
+                ".nyx/app-fake-root/moonlight-stream/home/${name}/.cache"
+                ".nyx/app-fake-root/obs-studio/home/${name}/.cache"
+                ".nyx/app-fake-root/obs-studio/home/${name}/.config/obs-studio/logs"
+                ".nyx/app-fake-root/obs-studio/home/${name}/.config/obs-studio/profiler_data"
+                ".nyx/app-fake-root/steamguard-cli/home/${name}/.cache"
+                ".nyx/app-fake-root/vesktop/home/${name}/.cache"
+                ".nyx/app-fake-root/vesktop/home/${name}/.config/vesktop/sessionData/Cache"
+                ".nyx/app-fake-root/vesktop/home/${name}/.config/vesktop/sessionData/Code Cache"
+                ".nyx/app-fake-root/vesktop/home/${name}/.config/vesktop/sessionData/DawnGraphiteCache"
+                ".nyx/app-fake-root/vesktop/home/${name}/.config/vesktop/sessionData/DawnWebGPUCache"
+                ".nyx/app-fake-root/vesktop/home/${name}/.config/vesktop/sessionData/GPUCache"
+                ".nyx/app-fake-root/vesktop/home/${name}/.config/vesktop/sessionData/GPUPersistentCache"
             ];
         };
 
@@ -85,7 +80,7 @@
                 # Desktop
                 (nyx.pkgs.hyprland.override {
                     overridesOpts.monitors = nyx.host.monitors;
-                    hyprpaper = nyx.pkgs.hyprpaper.override { overridesOpts.wallpaper = "/home/user/media/wallpaper"; };
+                    hyprpaper = nyx.pkgs.hyprpaper.override { overridesOpts.wallpaper = "/home/${name}/media/wallpaper"; };
                     mako = nyx.pkgs.mako.override { overridesOpts.monitor = if nyx.host.name == "mistylake" then nyx.host.monitors.left else null; };
                     inherit (nyx.pkgs) waybar fuzzel ghostty;
                 })
@@ -109,7 +104,6 @@
                 nyx.pkgs.neovim
                 nyx.pkgs.obs-studio
                 nyx.pkgs.opencode
-                nyx.pkgs.remmina
                 nyx.pkgs.steamguard-cli
                 nyx.pkgs.tmux
                 nyx.pkgs.vesktop
