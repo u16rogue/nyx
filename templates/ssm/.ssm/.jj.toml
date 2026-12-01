@@ -44,8 +44,8 @@ imbue = ["squash", "-i", "--into"]
 # list clanker changes that aren't reviewed yet
 unreviewed = ["log", "-r", "clanker()"]
 
-# `jj reviewed <change>...` turns the `!clanker! ` prefix into `[clanker] ` so the change can be pushed and still shows in the log
-reviewed = ["util", "exec", "--", "bash", "-c", '''
+# `jj lgtm <change>...` turns the `!clanker! ` prefix into `[clanker] ` so the change can be pushed and still shows in the log
+lgtm = ["util", "exec", "--", "bash", "-c", '''
 set -e
 for rev; do
     desc="$(jj log --no-graph -r "exactly($rev, 1)" -T description)"

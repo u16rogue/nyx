@@ -1,7 +1,6 @@
 {
     inputs = {
         nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-
         flake-parts.url = "github:hercules-ci/flake-parts";
         preservation.url = "github:nix-community/preservation";
         wrappers = {
