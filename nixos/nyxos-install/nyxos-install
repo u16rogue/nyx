@@ -27,7 +27,7 @@ EOF
 
 ensure_dependencies() {
     local cmd missing=false
-    for cmd in nix nixos-install nixos-enter jq rage ssh-keygen sha256sum realpath findmnt mount mountpoint stat install mktemp systemd-tmpfiles flock; do
+    for cmd in nix nixos-install nixos-enter jq rage ssh-keygen realpath findmnt mount mountpoint stat install mktemp systemd-tmpfiles flock; do
         command -v "$cmd" >/dev/null || missing=true
     done
     [[ "$missing" == true ]] || return 0
@@ -61,9 +61,7 @@ copy_offline_system() {
     nix --offline --option substituters '' --option builders '' copy --from auto --to "$root" --no-check-sigs "$system"
 }
 verify_key() {
-    local key=$1 digest public expected type body rest
-    digest=$(sha256sum -- "$key"); digest=${digest%% *}
-    [[ "$digest" == "$(jq -r .keys.prv.sha256 "$metadata")" ]] || die 'private key SHA-256 differs from Nyx registration'
+    local key=$1 public expected type body rest
     public=$(ssh-keygen -y -P '' -f "$key") || die 'host key must be an unencrypted OpenSSH private key'
     read -r type body rest <<< "$public"; public="$type $body"
     expected=$(jq -r .keys.pub "$metadata")

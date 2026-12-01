@@ -12,7 +12,7 @@ set -o pipefail
 #     correctly
 #   * `keys.pub` is a well formed ssh-ed25519 public key
 #   * `keys.prv.age` is an age armored encrypted file (as produced by
-#     `nyx host-prk-enc`) and `keys.prv.sha256` is a SHA-256 digest
+#     `nyx host-prk-enc`)
 #   * each user password is encrypted for exactly the hosts assigned to it
 
 FLAG_FAIL=0
@@ -73,23 +73,12 @@ assert_prv_key() {
     local host="$1"
     local prv_json="$2"
     local age=
-    local sha256=
     local first_line=
     local last_line=
     local body=
 
     if ! age="$(jq -er '.age' <<< "$prv_json")"; then
         report_err "host '$host' is missing keys.prv.age."
-        return 1
-    fi
-
-    if ! sha256="$(jq -er '.sha256' <<< "$prv_json")"; then
-        report_err "host '$host' is missing keys.prv.sha256."
-        return 1
-    fi
-
-    if [[ ! "$sha256" =~ ^[a-f0-9]{64}$ ]]; then
-        report_err "host '$host' keys.prv.sha256 is not a lowercase SHA-256 digest."
         return 1
     fi
 

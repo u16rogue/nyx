@@ -59,7 +59,7 @@
                     kpBhGZVJNq4DXxxdfyAOsfhmfHlRDBmwJo5wL2IK4b3U6CLX+6ArwUA=
                     -----END AGE ENCRYPTED FILE-----
                 '';
-                sha256 = "ee197446789da90f5ad84dd5ac37e20b393855cfc962e9deb83f4ff578a17d97"; };
+            };
         };
 
         ephemeralfs.preserve = {

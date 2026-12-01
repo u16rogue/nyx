@@ -29,7 +29,6 @@
                     yXQ72l2pEoI+BIICl9VDwQw=
                     -----END AGE ENCRYPTED FILE-----
                 '';
-                sha256 = "5f717a2dce022f824b94224b007f80d21ee089de3f1da483a66401848d944029";
             };
         };
 

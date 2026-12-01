@@ -46,7 +46,6 @@
                     zS59HS4IUAEmZq8nk4Fdwfg=
                     -----END AGE ENCRYPTED FILE-----
                 '';
-                sha256 = "6866baa25c2a18c4f739b09a122aedf7953a72ae8c9a5adb4a12b1444e575ba6";
             };
         };
 

@@ -57,17 +57,16 @@ fi
 
 ssh-keygen -q -t ed25519 -N '' -f "$scratch/key"
 ssh-keygen -q -t ed25519 -N '' -f "$scratch/other-key"
-digest=$(sha256sum "$scratch/key"); digest=${digest%% *}
 metadata=$scratch/manifest.json
-jq -n --arg pub "$(< "$scratch/key.pub")" --arg digest "$digest" '{keys: {pub: $pub, prv: {sha256: $digest}}}' > "$metadata"
+jq -n --arg pub "$(< "$scratch/key.pub")" '{keys: {pub: $pub}}' > "$metadata"
 verify_key "$scratch/key"
-expect_failure 'SHA-256 differs' verify_key "$scratch/other-key"
-jq --arg pub "$(< "$scratch/other-key.pub")" '.keys.pub = $pub' "$metadata" > "$scratch/modified"
-mv "$scratch/modified" "$metadata"
-expect_failure 'does not match' verify_key "$scratch/key"
+expect_failure 'does not match' verify_key "$scratch/other-key"
+# the same key saved with another comment is a different file but still the registered key
+cp "$scratch/key" "$scratch/recommented-key"
+ssh-keygen -q -c -C 'another comment' -P '' -f "$scratch/recommented-key" > /dev/null
+verify_key "$scratch/recommented-key"
 ssh-keygen -q -t ed25519 -N 'test-only-passphrase' -f "$scratch/encrypted-key"
-digest=$(sha256sum "$scratch/encrypted-key"); digest=${digest%% *}
-jq -n --arg pub "$(< "$scratch/encrypted-key.pub")" --arg digest "$digest" '{keys: {pub: $pub, prv: {sha256: $digest}}}' > "$metadata"
+jq -n --arg pub "$(< "$scratch/encrypted-key.pub")" '{keys: {pub: $pub}}' > "$metadata"
 expect_failure 'must be an unencrypted' verify_key "$scratch/encrypted-key"
 
 base="builtins.getFlake $(jq -Rn --arg s "git+file://$repo" '$s')"

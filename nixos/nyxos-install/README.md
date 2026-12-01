@@ -33,9 +33,8 @@ sudo ./nixos/nyxos-install/nyxos-install \
 ```
 
 An existing matching key under the target's `/persist/etc/ssh` is reused.
-The exact private-key bytes, including the final newline, must match the
-registered SHA-256 digest, and its public key must match the registered ED25519
-key. Existing mismatched keys are rejected.
+The private key must be an unencrypted OpenSSH key whose derived public key
+matches the registered ED25519 key. Existing mismatched keys are rejected.
 
 ## Build an offline installer ISO
 

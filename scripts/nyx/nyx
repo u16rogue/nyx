@@ -23,11 +23,14 @@ printHelp() {
         for one.
     host-keys-match-check [hostname]
         Check the current hosts ssh keys against the host entry configured in
-        nyx. Remark: might remove this and delegate to \`host-assert\`.
+        nyx. The public key is derived from the hosts private key and compared
+        with \`nyx.nixos.hosts.<hostname>.keys.pub\`, the registered encrypted
+        private key is not decrypted. Remark: might remove this and delegate
+        to \`host-assert\`.
         * hostname [optional] - overrides the detected hostname
     host-nyx-validate-sk [hostname]
-        Check that the encrypted nyx private key entry matches the stored
-        hash in \`nyx.nixos.hosts.<hostname>.keys.prv\`.
+        Decrypt the nyx private key entry and check that its derived public
+        key matches \`nyx.nixos.hosts.<hostname>.keys.pub\`.
         * hostname [optional] - overrides the detected hostname
     host-apply-keys [path] [hostname]
         Applies the registered nyx host keys to the provided path for a given
@@ -77,11 +80,18 @@ trimStr() {
     printf '%s' "$s"
 }
 
+# "type body" of an ssh public key, the comment is dropped since it may differ
+pubNormalize() {
+    local key_type key_body _
+    read -r key_type key_body _ <<< "$1"
+    printf '%s %s' "$key_type" "$key_body"
+}
+
 modeHostKeygen() {
     # clanker wrote this. temp files are eh. will re-write this to all be done "in memory"
-    assertCommands "ssh-keygen" "rage" "sha256sum" "mktemp" "rm"
+    assertCommands "ssh-keygen" "rage" "mktemp" "rm"
 
-    local temp_dir key_path public_key age_key private_key_hash
+    local temp_dir key_path public_key age_key
     if ! temp_dir="$(mktemp -d)"; then
         printErr "failed to create temporary directory"
         exit 1
@@ -106,33 +116,24 @@ modeHostKeygen() {
         printErr "failed to encrypt sk"
         exit 1
     fi
-    if ! private_key_hash="$(sha256sum -- "$key_path")"; then
-        printErr "failed to hash sk"
-        exit 1
-    fi
-    private_key_hash="${private_key_hash%% *}"
 
-    printf "pub = \"%s\"; prv = { age = ''\n%s\n''; sha256 = \"%s\"; };\n" \
-        "$public_key" "$age_key" "$private_key_hash"
+    printf "pub = \"%s\"; prv = { age = ''\n%s\n''; };\n" \
+        "$public_key" "$age_key"
     exit "$?"
 }
 
 modeHostPrkEnc() {
-    assertCommands "nix" "rage" "sha256sum"
+    assertCommands "rage"
     local key_path="/etc/ssh/ssh_host_ed25519_key"
     if [[ ! -f "$key_path" ]]; then
         printErr "no host key"
         exit 1
     fi
 
-    local age_key private_key_hash
+    local age_key
     if [[ -r "$key_path" ]]; then
         if ! age_key=$(rage -p -a -e < "$key_path"); then
             printErr "failed to encrypt sk"
-            exit 1
-        fi
-        if ! private_key_hash=$(sha256sum -- "$key_path"); then
-            printErr "failed to hash sk"
             exit 1
         fi
     else
@@ -140,19 +141,14 @@ modeHostPrkEnc() {
             printErr "failed to encrypt sk"
             exit 1
         fi
-        if ! private_key_hash=$(sudo sha256sum -- "$key_path"); then
-            printErr "failed to hash sk"
-            exit 1
-        fi
     fi
 
-    private_key_hash="${private_key_hash%% *}"
-    printf "age = ''\n%s\n'';\nsha256 = \"%s\";\n" "$age_key" "$private_key_hash"
+    printf "age = ''\n%s\n'';\n" "$age_key"
     exit 0
 }
 
 modeHostKeysMatchCheck() {
-    assertCommands "nix" "sha256sum"
+    assertCommands "nix" "ssh-keygen"
     assertInNyxCwd
 
     local host_name="${1:-}"
@@ -173,64 +169,55 @@ modeHostKeysMatchCheck() {
     local pk_path="${sk_path}.pub"
 
     local has_err=0
-    local nyx_pub nyx_prv_hash host_pub host_prv_hash
 
-    # --- nyx values ---
+    local nyx_pub
     if ! nyx_pub="$(nix eval --raw ".#nyx.nixos.hosts.\"$host_name\".keys.pub" 2>/dev/null)"; then
         nyx_pub="<err: no nyx keys.pub entry for '$host_name'>"
         has_err=1
     else
-        nyx_pub="$(trimStr "$nyx_pub")"
-    fi
-    if ! nyx_prv_hash="$(nix eval --raw ".#nyx.nixos.hosts.\"$host_name\".keys.prv.sha256" 2>/dev/null)"; then
-        nyx_prv_hash="<err: no nyx keys.prv.sha256 entry for '$host_name'>"
-        has_err=1
-    else
-        nyx_prv_hash="$(trimStr "$nyx_prv_hash")"
+        nyx_pub="$(pubNormalize "$nyx_pub")"
     fi
 
-    # --- host values ---
+    local host_pub
     if [[ ! -f "$pk_path" ]]; then
         host_pub="<err: no host public key at '$pk_path'>"
         has_err=1
     else
-        host_pub="$(trimStr "$(< "$pk_path")")"
+        host_pub="$(pubNormalize "$(< "$pk_path")")"
     fi
 
+    # the .pub file proves nothing about the private key next to it, the key derived from the private key does
+    local host_derived
     if [[ ! -f "$sk_path" ]]; then
-        host_prv_hash="<err: no host private key at '$sk_path'>"
+        host_derived="<err: no host private key at '$sk_path'>"
         has_err=1
     elif [[ -r "$sk_path" ]]; then
-        host_prv_hash="$(sha256sum -- "$sk_path")"
-        host_prv_hash="$(trimStr "${host_prv_hash%% *}")"
+        if ! host_derived="$(ssh-keygen -y -P "" -f "$sk_path" 2>/dev/null)"; then
+            host_derived="<err: failed to derive a public key from '$sk_path'>"
+            has_err=1
+        else
+            host_derived="$(pubNormalize "$host_derived")"
+        fi
     elif ! command -v sudo &> /dev/null; then
-        host_prv_hash="<err: key unreadable and sudo not found>"
+        host_derived="<err: key unreadable and sudo not found>"
         has_err=1
     elif ! sudo -v; then
-        host_prv_hash="<err: auth failed>"
+        host_derived="<err: auth failed>"
         has_err=1
-    elif ! host_prv_hash="$(sudo -n sha256sum -- "$sk_path" 2>/dev/null)"; then
-        host_prv_hash="<err: failed to hash '$sk_path'>"
+    elif ! host_derived="$(sudo -n ssh-keygen -y -P "" -f "$sk_path" 2>/dev/null)"; then
+        host_derived="<err: failed to derive a public key from '$sk_path'>"
         has_err=1
     else
-        host_prv_hash="$(trimStr "${host_prv_hash%% *}")"
+        host_derived="$(pubNormalize "$host_derived")"
     fi
 
-    # --- compare (public keys by type+body, comments may differ) ---
     local status="match"
-    local kt kb _
-    local nyx_pub_norm host_pub_norm
-    read -r kt kb _ <<< "$nyx_pub"
-    nyx_pub_norm="$kt $kb"
-    read -r kt kb _ <<< "$host_pub"
-    host_pub_norm="$kt $kb"
-
-    [[ "$nyx_pub_norm" == "$host_pub_norm" ]] || status="mismatch"
-    [[ "$nyx_prv_hash" == "$host_prv_hash" ]] || status="mismatch"
+    [[ "$nyx_pub" == "$host_pub" ]] || status="mismatch"
+    [[ "$nyx_pub" == "$host_derived" ]] || status="mismatch"
     [[ "$has_err" -eq 0 ]] || status="mismatch"
 
-    printf 'public.:\n  nyx..: %s\n  host.: %s\nprivate:\n  nyx..: %s\n  host.: %s\nstatus.: %s\n' \
-        "$nyx_pub" "$host_pub" "$nyx_prv_hash" "$host_prv_hash" "$status"
+    printf 'public:\n  nyx.........: %s\n  host.pub....: %s\n  host.derived: %s\nstatus: %s\n' \
+        "$nyx_pub" "$host_pub" "$host_derived" "$status"
 
     if [[ "$status" == "match" ]]; then
         exit 0
@@ -240,7 +227,7 @@ modeHostKeysMatchCheck() {
 }
 
 modeHostNyxValidateSk() {
-    assertCommands "nix" "sha256sum" "rage"
+    assertCommands "nix" "rage" "ssh-keygen"
     assertInNyxCwd
 
     local host_name="${1:-}"
@@ -258,39 +245,38 @@ modeHostNyxValidateSk() {
     fi
 
     local has_err=0
-    local nyx_age nyx_stored_hash decrypted_hash
 
+    local nyx_age
     if ! nyx_age="$(nix eval --raw ".#nyx.nixos.hosts.\"$host_name\".keys.prv.age" 2>/dev/null)"; then
-        nyx_age="<err: no nyx keys.prv.age entry for '$host_name'>"
         has_err=1
-    fi
-    if ! nyx_stored_hash="$(nix eval --raw ".#nyx.nixos.hosts.\"$host_name\".keys.prv.sha256" 2>/dev/null)"; then
-        nyx_stored_hash="<err: no nyx keys.prv.sha256 entry for '$host_name'>"
-        has_err=1
-    else
-        nyx_stored_hash="$(trimStr "$nyx_stored_hash")"
     fi
 
-    # rage reads ciphertext from stdin, prompts for the passphrase on the tty
-    if [[ "$has_err" -eq 0 ]]; then
-        local decrypted
-        if ! decrypted="$(printf '%s\n' "$nyx_age" | rage -d)"; then
-            decrypted_hash="<err: decrypt failed>"
-            has_err=1
-        else
-            decrypted_hash="$(printf '%s\n' "$decrypted" | sha256sum)"
-            decrypted_hash="$(trimStr "${decrypted_hash%% *}")"
-        fi
+    local nyx_pub
+    if ! nyx_pub="$(nix eval --raw ".#nyx.nixos.hosts.\"$host_name\".keys.pub" 2>/dev/null)"; then
+        nyx_pub="<err: no nyx keys.pub entry for '$host_name'>"
+        has_err=1
     else
-        decrypted_hash="<err: decrypt skipped>"
+        nyx_pub="$(pubNormalize "$nyx_pub")"
+    fi
+
+    # rage reads ciphertext from stdin and prompts for the passphrase on the tty, the
+    # decrypted key only ever passes through the pipe into ssh-keygen
+    local decrypted_pub
+    if [[ -z "$nyx_age" ]]; then
+        decrypted_pub="<err: no nyx keys.prv.age entry for '$host_name'>"
+    elif ! decrypted_pub="$(printf '%s\n' "$nyx_age" | rage -d | ssh-keygen -y -P "" -f /dev/stdin)"; then
+        decrypted_pub="<err: decrypt or public key derivation failed>"
+        has_err=1
+    else
+        decrypted_pub="$(pubNormalize "$decrypted_pub")"
     fi
 
     local status="match"
-    [[ "$decrypted_hash" == "$nyx_stored_hash" ]] || status="mismatch"
+    [[ "$decrypted_pub" == "$nyx_pub" ]] || status="mismatch"
     [[ "$has_err" -eq 0 ]] || status="mismatch"
 
-    printf 'private:\n  nyx.......: %s\n  decrypted.: %s\nstatus: %s\n' \
-        "$nyx_stored_hash" "$decrypted_hash" "$status"
+    printf 'public:\n  nyx......: %s\n  decrypted: %s\nstatus: %s\n' \
+        "$nyx_pub" "$decrypted_pub" "$status"
 
     if [[ "$status" == "match" ]]; then
         exit 0
@@ -300,7 +286,7 @@ modeHostNyxValidateSk() {
 }
 
 modeHostApplyKeys() {
-    assertCommands "nix" "rage" "sha256sum" "ssh-keygen" "mktemp" "chmod" "ln" "rm"
+    assertCommands "nix" "rage" "ssh-keygen" "mktemp" "chmod" "ln" "rm"
     assertInNyxCwd
 
     local path_output="${1:-"/persist/etc/ssh"}"
@@ -311,7 +297,7 @@ modeHostApplyKeys() {
 
     local path_sk="$path_output/ssh_host_ed25519_key"
     local path_pk="${path_sk}.pub"
-    local has_err=0 tmp_sk="" tmp_pk="" host_sk_hash="" host_sk_expected="" derived_pk=""
+    local has_err=0 tmp_sk="" tmp_pk="" derived_pk=""
 
     # shellcheck disable=SC2329 # invoked by the EXIT trap below
     cleanupHostApplyKeys() {
@@ -350,11 +336,6 @@ modeHostApplyKeys() {
         exit 1
     fi
 
-    if ! host_sk_expected="$(nix eval --raw ".#nyx.nixos.hosts.\"$host_name\".keys.prv.sha256" 2>/dev/null)"; then
-        printErr "cannot retrieve private nyx host key hash for hostname"
-        exit 1
-    fi
-
     umask 077
     if ! tmp_sk="$(mktemp "$path_output/.ssh_host_ed25519_key.XXXXXX")"; then
         printErr "failed to create private key temporary file"
@@ -370,24 +351,11 @@ modeHostApplyKeys() {
         exit 1
     fi
 
-    if ! host_sk_hash="$(sha256sum -- "$tmp_sk")"; then
-        printErr "failed to hash decrypted private key"
-        exit 1
-    fi
-    host_sk_hash="${host_sk_hash%% *}"
-    if [[ "$host_sk_hash" != "$host_sk_expected" ]]; then
-        printErr "decrypted private key does not match registered hash"
-        exit 1
-    fi
-
-    if ! derived_pk="$(ssh-keygen -y -f "$tmp_sk")"; then
+    if ! derived_pk="$(ssh-keygen -y -P "" -f "$tmp_sk")"; then
         printErr "failed to derive public key from decrypted private key"
         exit 1
     fi
-    local derived_type derived_body expected_type expected_body _
-    read -r derived_type derived_body _ <<< "$derived_pk"
-    read -r expected_type expected_body _ <<< "$host_pk"
-    if [[ "$derived_type $derived_body" != "$expected_type $expected_body" ]]; then
+    if [[ "$(pubNormalize "$derived_pk")" != "$(pubNormalize "$host_pk")" ]]; then
         printErr "decrypted private key does not match registered public key"
         exit 1
     fi

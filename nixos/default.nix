@@ -269,7 +269,7 @@
                             example = "ssh-ed25519 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+bbbbbbbbbbbbb root@host";
                         };
                         options.prv = lib.mkOption {
-                            description = "Encrypted backup of the host private key with its hash for verification.";
+                            description = "Encrypted backup of the host private key. It is verified by deriving its public key and comparing it with `pub`.";
                             type = lib.types.submodule {
                                 options.age = lib.mkOption {
                                     type = lib.types.strMatching "^-----BEGIN AGE ENCRYPTED FILE-----\n([A-Za-z0-9+/=]+\n)+-----END AGE ENCRYPTED FILE-----\n?$";
@@ -279,11 +279,6 @@
                                         ...
                                         -----END AGE ENCRYPTED FILE-----
                                     '';
-                                };
-                                options.sha256 = lib.mkOption {
-                                    type = lib.types.strMatching "^[0-9a-f]{64}$";
-                                    description = "SHA-256 hash of the host private key.";
-                                    example = "9d1398d0544800a282ec897ad35d0fe10376b02bc5b76dcb2754477433c62504";
                                 };
                             };
                         };
