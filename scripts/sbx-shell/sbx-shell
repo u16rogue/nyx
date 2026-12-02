@@ -1216,13 +1216,21 @@ appendContextBwrapArgs() {
 }
 
 # Devshell environment preparation and GC roots
-# Resolve on the host side, where Nix can build and register GC roots. Only
-# the generated environment crosses into the sandbox; shellHook runs there.
-# Roots live in the project's ref, so removing a stale backlink drops its pins.
+# The flake is the sandbox's to write, so it's evaluated in a sandbox of its own: the same
+# mounts as the one about to be entered (<sandbox args>), nothing of the host's home, agents
+# or tokens. On the host a flake input like `path:/home/<user>/.ssh` was copied into the world
+# readable store with the user's permissions. Builds and store writes go through the daemon
+# socket in /nix. Only the generated environment comes back out; shellHook runs on entry.
+# Roots live in the project's ref, so removing a stale backlink drops its pins. Their
+# directory is bound at its host path, the daemon follows the profile link from the host.
+# --ro-bind-data drains its descriptor, hence the account files as text and not as fds.
 prepareDevEnvironment() {
-    local context_path="$1" fragment="$2" project_id fragment_id roots
-    local -n dev_environment_result="$3"
-    command -v nix &>/dev/null || { printErr "nix is required for nix-develop"; return 1; }
+    local context_path="$1" fragment="$2" passwd_text="$5" group_text="$6" project_id fragment_id roots nix_bin
+    local -n dev_environment_result="$3" sandbox_args="$4"
+    if ! nix_bin="$(command -v nix)" || ! nix_bin="$(realpath -e -- "$nix_bin")"; then
+        printErr "nix is required for nix-develop"
+        return 1
+    fi
     if [[ ! -f "$PWD/flake.nix" ]]; then
         printErr "nix-develop requires $PWD/flake.nix"
         return 1
@@ -1232,10 +1240,20 @@ prepareDevEnvironment() {
     fragment_id="$(mkHash "$fragment")" || return 1
     roots="$context_path/refs/$project_id/nix-develop/$fragment_id"
     dirPathCreate "$roots" || return 1
+
+    local passwd_fd group_fd eval_status=0
+    exec {passwd_fd}<<< "$passwd_text"
+    exec {group_fd}<<< "$group_text"
     # Output is returned through a nameref.
     # shellcheck disable=SC2034
-    if ! dev_environment_result="$(nix --extra-experimental-features 'nix-command flakes' \
-        print-dev-env --profile "$roots/devshell" ".#$fragment")"; then
+    dev_environment_result="$(bwrap "${sandbox_args[@]}"   \
+        --ro-bind-data "$group_fd" "/etc/group"           \
+        --ro-bind-data "$passwd_fd" "/etc/passwd"         \
+        --bind "$roots" "$roots"                          \
+        -- "$nix_bin" --extra-experimental-features 'nix-command flakes' \
+        print-dev-env --profile "$roots/devshell" ".#$fragment")" || eval_status=1
+    exec {passwd_fd}<&- {group_fd}<&-
+    if (( eval_status )); then
         printErr "failed to load devshell fragment: $fragment"
         return 1
     fi
@@ -1562,7 +1580,7 @@ modeOf_enter() {
     fi
 
     # Initialize - Group and Users
-    local bin_nologin id_un id_u id_g id_gn passwd_fd group_fd
+    local bin_nologin id_un id_u id_g id_gn passwd_text group_text
     if ! bin_nologin="$(which nologin)"; then
         printErr "couldnt resolve nologin binary"
         exit 1
@@ -1575,9 +1593,9 @@ modeOf_enter() {
         printErr "account fields must not contain ':' or newlines"
         exit 1
     fi
-    exec {passwd_fd}<<< "root:x:0:0:System administrator:/root:$bin_nologin
+    passwd_text="root:x:0:0:System administrator:/root:$bin_nologin
 $id_un:x:$id_u:$id_g::$HOME:$bin_nologin"
-    exec {group_fd}<<< "root:x:0:
+    group_text="root:x:0:
 $id_gn:x:$id_g:"
 
     local ffs_root="$context_path/fs-root"
@@ -1607,8 +1625,6 @@ $id_gn:x:$id_g:"
         --proc /proc                              \
         --tmpfs /run                              \
         --tmpfs /tmp                              \
-        --ro-bind-data "$group_fd" "/etc/group"   \
-        --ro-bind-data "$passwd_fd" "/etc/passwd" \
         --ro-bind "/bin/sh" "/bin/sh"             \
         --ro-bind "/usr/bin/env" "/usr/bin/env"   \
     );
@@ -1727,7 +1743,7 @@ $id_gn:x:$id_g:"
         # what the project's secrets are exported and linked as, then it sources
         # the read-only project hook, so the hook sees all of it.
         local startup startup_fd
-        prepareDevEnvironment "$context_path" "$develop_fragment" startup || exit 1
+        prepareDevEnvironment "$context_path" "$develop_fragment" startup args_for_bwrap "$passwd_text" "$group_text" || exit 1
         # NIX_FRAGMENT expands in the sandbox, after the flake's shellHook.
         # shellcheck disable=SC2016
         printf -v startup '%s\nexport SHELL=%q\n[[ -n "${NIX_FRAGMENT:-}" ]] || export NIX_FRAGMENT=%q\nset --' \
@@ -1761,6 +1777,16 @@ $id_gn:x:$id_g:"
             exec "$SHELL" "${sbx_shell_args[@]}"
         ' "$prog_name nix-develop" "${shell_args[@]}")
     fi
+
+    # Account files, opened last: --ro-bind-data drains the descriptor and the devshell
+    # evaluation above runs with these arguments too. Nothing mounts over /etc.
+    local passwd_fd group_fd
+    exec {passwd_fd}<<< "$passwd_text"
+    exec {group_fd}<<< "$group_text"
+    args_for_bwrap+=(                             \
+        --ro-bind-data "$group_fd" "/etc/group"   \
+        --ro-bind-data "$passwd_fd" "/etc/passwd" \
+    );
 
     # Start bwrap
     if ! printf '%q ' exec bwrap "${args_for_bwrap[@]}" -- "${entry_command[@]}" > "$context_path/enter"; then
