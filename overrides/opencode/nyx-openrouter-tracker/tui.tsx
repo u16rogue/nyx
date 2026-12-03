@@ -48,16 +48,19 @@ async function usageFetch(api_key: string): Promise<Usage> {
   return { total: key.usage }
 }
 
-function openrouterTarget(context: Context, session_id: string) {
+// The OpenRouter integration to track, `active` when the session itself runs on it.
+// A session on another provider still tracks the OpenRouter provider of its location.
+function openrouterTarget(context: Context, session_id: string): { integration_id: string; active: boolean } | undefined {
   const session = context.data.session.get(session_id)
+  const providers = context.data.location.provider.list(session?.location) ?? []
+  const providerIsOpenrouter = (provider: (typeof providers)[number]) =>
+    provider.package.startsWith(OPENROUTER_PACKAGE) || (provider.canonical ?? provider.id) === "openrouter"
   const provider_id = session?.model?.providerID ?? context.ui.model.current()?.providerID
-  if (!provider_id) return
-  const provider = context.data.location.provider.list(session?.location)?.find((item) => item.id === provider_id)
-  const is_openrouter = provider
-    ? provider.package.startsWith(OPENROUTER_PACKAGE) || (provider.canonical ?? provider.id) === "openrouter"
-    : provider_id === "openrouter"
-  if (!is_openrouter) return
-  return provider?.integrationID ?? provider_id
+  const current = provider_id ? providers.find((item) => item.id === provider_id) : undefined
+  if (current ? providerIsOpenrouter(current) : provider_id === "openrouter")
+    return { integration_id: current?.integrationID ?? provider_id!, active: true }
+  const other = providers.find(providerIsOpenrouter)
+  if (other) return { integration_id: other.integrationID ?? other.id, active: false }
 }
 
 async function apiKeyFind(context: Context, integration_id: string) {
@@ -107,7 +110,9 @@ export default Plugin.define({
 
     function Limits(props: { sessionID: string }) {
       const theme = () => context.theme
-      const target = createMemo(() => openrouterTarget(context, props.sessionID))
+      const found = createMemo(() => openrouterTarget(context, props.sessionID))
+      const target = createMemo(() => found()?.integration_id)
+      const active = createMemo(() => found()?.active ?? false)
       const root_id = createMemo(() => context.data.session.root(props.sessionID))
       const session_cost = createMemo(() => context.data.session.cost(root_id()))
 
@@ -120,8 +125,9 @@ export default Plugin.define({
         on(
           session_cost,
           () => {
+            // Only a session on OpenRouter spends there, the others rely on the interval.
             const integration_id = target()
-            if (integration_id) usageSchedule(integration_id, SETTLE_MS)
+            if (integration_id && active()) usageSchedule(integration_id, SETTLE_MS)
           },
           { defer: true },
         ),
@@ -168,14 +174,21 @@ export default Plugin.define({
       const rows = () => {
         const usage = state()?.usage
         if (!usage) return []
-        const session = session_cost()
         const limit = usage.limit != null ? money.format(usage.limit) : "∞"
         const suffix = (usage.window && WINDOW_SUFFIX[usage.window]) ?? ""
+        const provider_total = {
+          key: "Provider Total",
+          value: `${money.format(usage.total)} / ${limit}${suffix}`,
+          colored: true,
+        }
+        // The session rows compare the session's cost with the provider's, meaningless when it runs elsewhere.
+        if (!active()) return [provider_total]
+        const session = session_cost()
         return [
-          { key: "Session", value: money.format(session) },
-          { key: "Hidden", value: money.format(hidden()) },
-          { key: "Session Total", value: money.format(session + hidden()) },
-          { key: "Provider Total", value: `${money.format(usage.total)} / ${limit}${suffix}`, colored: true },
+          { key: "Session", value: money.format(session), colored: false },
+          { key: "Hidden", value: money.format(hidden()), colored: false },
+          { key: "Session Total", value: money.format(session + hidden()), colored: false },
+          provider_total,
         ]
       }
 
@@ -187,7 +200,7 @@ export default Plugin.define({
 
       // Same layout as the built-in sidebar "Context" section it sits above.
       return (
-        <Show when={target() && state()}>
+        <Show when={target() && state() && (active() || state()?.usage)}>
           <box>
             <text fg={theme().text.base}>
               <b>OpenRouter</b>
@@ -231,9 +244,10 @@ export default Plugin.define({
           slash: { name: "openrouter-refresh" },
           run: () => {
             const route = context.ui.router.current()
-            const integration_id = route.type === "session" ? openrouterTarget(context, route.sessionID) : undefined
+            const integration_id =
+              route.type === "session" ? openrouterTarget(context, route.sessionID)?.integration_id : undefined
             if (integration_id) void usageRefresh(integration_id, true)
-            else context.ui.toast.show({ message: "Current session is not using OpenRouter", variant: "info" })
+            else context.ui.toast.show({ message: "No OpenRouter provider for the current session", variant: "info" })
           },
         },
       ],

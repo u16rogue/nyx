@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 // Signs Claude Code in and connects the Claude Agent provider without leaving opencode.
 // /connect-claude runs it on demand, and it offers to sign in when a Claude Agent model is selected while logged out.
-// While a session runs on a Claude Agent model the sidebar shows the subscription's limits, /claude-usage shows them anywhere.
+// The sidebar shows the subscription's limits whatever the session runs on, as long as claude is signed in. /claude-usage shows them anywhere.
 import { spawn } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -314,15 +314,12 @@ export default Plugin.define({
       const active = createMemo(() => isClaude(context, props.sessionID))
       const session_cost = createMemo(() => context.data.session.cost(context.data.session.root(props.sessionID)))
 
-      createEffect(
-        on(active, (value) => {
-          if (value) void usageRefresh()
-        }),
-      )
+      void usageRefresh()
       createEffect(
         on(
           session_cost,
           () => {
+            // Only a session on Claude uses the limits up, the others rely on the interval.
             if (!active()) return
             clearTimeout(usage_timer)
             usage_timer = setTimeout(() => void usageRefresh(true), USAGE_SETTLE_MS)
@@ -330,9 +327,7 @@ export default Plugin.define({
           { defer: true },
         ),
       )
-      const refresh = setInterval(() => {
-        if (active()) void usageRefresh()
-      }, USAGE_REFRESH_MS)
+      const refresh = setInterval(() => void usageRefresh(), USAGE_REFRESH_MS)
       // The countdowns move without a refetch.
       const [now, setNow] = createSignal(Date.now())
       const clock = setInterval(() => setNow(Date.now()), CLOCK_MS)
@@ -361,7 +356,7 @@ export default Plugin.define({
 
       // Same layout as the built-in sidebar "Context" section it sits above.
       return (
-        <Show when={active() && usage()}>
+        <Show when={usage() && (active() || usage()?.limits)}>
           <box>
             <text fg={theme().text.base}>
               <b>Claude</b>
