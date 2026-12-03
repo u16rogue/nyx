@@ -15,6 +15,9 @@
                     for device in /dev/nvidia*; do
                         [[ -e "$device" ]] && RUNTIME_ARGS+=(--dev-bind "$device" "$device")
                     done
+                    # NixOS links this into /etc for NVIDIA. Without it NVIDIA's EGL has no wayland or gbm platform
+                    egl_platforms="/run/opengl-driver/share/egl/egl_external_platform.d"
+                    [[ -e "$egl_platforms" ]] && RUNTIME_ARGS+=(--ro-bind "$egl_platforms" /etc/egl/egl_external_platform.d)
                 '')
             ]);
         in runCommand "moonlight-jailed" { meta.mainProgram = "moonlight-jail-nix-tmpfix"; } ''
@@ -55,7 +58,11 @@ else
                     pulse = true;
                 };
 
-                # nixpak's GPU module mounts /dev/dri but not NVIDIA's decoder nodes.
+                bind.ro = [
+                    # NixOS links this into /etc for NVIDIA. Without it NVIDIA's EGL has no wayland or gbm platform
+                    [ "/run/opengl-driver/share/egl/egl_external_platform.d" "/etc/egl/egl_external_platform.d" ]
+                ];
+                # NVIDIA's userspace talks to its own nodes, /dev/dri is not enough
                 bind.dev = [
                     "/dev/nvidia0"
                     "/dev/nvidiactl"
@@ -79,13 +86,6 @@ else
                     PULSE_SERVER = sloth.envOr "PULSE_SERVER" (sloth.concat [ "unix:" sloth.runtimeDir "/pulse/native" ]);
                     PULSE_RUNTIME_PATH = sloth.envOr "PULSE_RUNTIME_PATH" sloth.runtimeDir;
                     WAYLAND_DISPLAY = sloth.envOr "WAYLAND_DISPLAY" "wayland-0";
-
-                    # VA-API's NVIDIA driver fails to export surfaces in this sandbox;
-                    # Moonlight successfully test-decodes with Vulkan, so prefer that path.
-                    LIBVA_DRIVER_NAME = "disabled";
-                    # Qt's OpenGL RHI cannot create an EGL context in this sandbox;
-                    # Vulkan has already been initialized successfully above.
-                    QSG_RHI_BACKEND = "vulkan";
                 };
             };
         };

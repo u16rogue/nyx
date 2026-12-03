@@ -47,11 +47,25 @@ in (mkNixPak {
         gpu.enable = true;
         bubblewrap = {
             network = true;
-            bindEntireStore = false;
+            # /run/opengl-driver is a tree of symlinks into /nix/store, only the host knows which paths
+            bindEntireStore = true;
             clearEnv = true;
             newSession = true;
             dieWithParent = true;
-            bind.ro = [ [ "/etc/zoneinfo" "/usr/share/zoneinfo" ] ];
+            bind.ro = [
+                [ "/etc/zoneinfo" "/usr/share/zoneinfo" ]
+                # NixOS links this into /etc for NVIDIA. Without it NVIDIA's EGL has no wayland or gbm platform
+                [ "/run/opengl-driver/share/egl/egl_external_platform.d" "/etc/egl/egl_external_platform.d" ]
+            ];
+            # NVIDIA's userspace talks to its own nodes, /dev/dri is not enough
+            bind.dev = [
+                "/dev/nvidia0"
+                "/dev/nvidiactl"
+                "/dev/nvidia-modeset"
+                "/dev/nvidia-uvm"
+                "/dev/nvidia-uvm-tools"
+                "/dev/nvidia-caps"
+            ];
             sockets = {
                 wayland = true;
                 pipewire = true;

@@ -20,6 +20,7 @@ in (mkNixPak {
         gpu.enable = true;
         bubblewrap = {
             network = false; # dont think i need it
+            # /run/opengl-driver is a tree of symlinks into /nix/store, only the host knows which paths
             bindEntireStore = true;
             clearEnv = true;
             newSession = true;
@@ -29,8 +30,12 @@ in (mkNixPak {
                 pipewire = true;
                 pulse = true;
             };
+            bind.ro = [
+                # NixOS links this into /etc for NVIDIA. Without it NVIDIA's EGL has no wayland or gbm platform
+                [ "/run/opengl-driver/share/egl/egl_external_platform.d" "/etc/egl/egl_external_platform.d" ]
+            ];
+            # NVIDIA's userspace talks to its own nodes, /dev/dri is not enough
             bind.dev = [
-                # NVIDIA's NVENC own device nodes.
                 "/dev/nvidia0"
                 "/dev/nvidiactl"
                 "/dev/nvidia-modeset"
@@ -54,6 +59,9 @@ in (mkNixPak {
                 PULSE_SERVER = sloth.envOr "PULSE_SERVER" (sloth.concat [ "unix:" sloth.runtimeDir "/pulse/native" ]);
                 PULSE_RUNTIME_PATH = sloth.envOr "PULSE_RUNTIME_PATH" sloth.runtimeDir;
                 WAYLAND_DISPLAY = sloth.envOr "WAYLAND_DISPLAY" "wayland-0";
+                # NVENC is only offered when the `obs-nvenc-test` helper can load NVIDIA's encoder libraries,
+                # nixpkgs gives the plugins the driver runpath but not that helper (unless built with cudaSupport)
+                LD_LIBRARY_PATH = "/run/opengl-driver/lib";
                 QT_QPA_PLATFORM = "wayland";
                 QT_QPA_PLATFORMTHEME = "xdgdesktopportal"; # Host file picker with document exports.
             };
