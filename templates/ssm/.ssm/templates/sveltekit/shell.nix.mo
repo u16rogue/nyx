@@ -1,6 +1,9 @@
 { mkShellNoCC, callPackage, linkFarm, vimPlugins,
   svelte-language-server, typescript-language-server, vscode-langservers-extracted, ... }: mkShellNoCC {
     inputsFrom = [ (callPackage ./package.nix {}) ];
+    shellHook = ''
+        export BUN_INSTALL_CACHE_DIR=node_modules/.cache/bun
+    '';
     packages = [
         # editor, ts_ls uses the project's typescript from node_modules. html/css/json servers
         svelte-language-server
