@@ -1617,16 +1617,17 @@ $id_gn:x:$id_g:"
     # Validate fixed runtime mount sources
     assertNoStoreOverlap /nix /etc/resolv.conf /etc/ssl /etc/static/ssl || exit 1
 
-    # Setup root and fs
-    args_for_bwrap+=(                             \
-        --bind "$ffs_root" "/"                    \
-        --ro-bind "/nix" "/nix"                   \
-        --dev /dev                                \
-        --proc /proc                              \
-        --tmpfs /run                              \
-        --tmpfs /tmp                              \
-        --ro-bind "/bin/sh" "/bin/sh"             \
-        --ro-bind "/usr/bin/env" "/usr/bin/env"   \
+    # Setup root, nix, and fs
+    args_for_bwrap+=(                                                   \
+        --bind "$ffs_root" "/"                                          \
+        --ro-bind "/nix" "/nix"                                         \
+        --ro-bind-try "/etc/nix/registry.json" "/etc/nix/registry.json" \
+        --dev /dev                                                      \
+        --proc /proc                                                    \
+        --tmpfs /run                                                    \
+        --tmpfs /tmp                                                    \
+        --ro-bind "/bin/sh" "/bin/sh"                                   \
+        --ro-bind "/usr/bin/env" "/usr/bin/env"                         \
     );
 
     # Setup network
