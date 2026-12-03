@@ -100,7 +100,6 @@
                 nyx.pkgs.keepassxc
                 nyx.pkgs.monero-gui
                 nyx.pkgs.moonlight-stream
-                (nyx.pkgs.moonlight-stream.override { overridesOpts.use_jail_tmpfix = true; })
                 nyx.pkgs.neovim
                 nyx.pkgs.obs-studio
                 nyx.pkgs.opencode
