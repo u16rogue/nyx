@@ -13,9 +13,9 @@
     };
     multi-account-containers = {
         extid = "@testpilot-containers";
-        version = "8.4.0";
-        url = "https://addons.mozilla.org/firefox/downloads/file/5168122/multi_account_containers-8.4.0.xpi";
-        sha256 = "10936d682e17bd2e8afa018bde94f927b50cf05973d6ef8ca3c54f807b2cf7ba";
+        version = "8.4.1";
+        url = "https://addons.mozilla.org/firefox/downloads/file/5272233/multi_account_containers-8.4.1.xpi";
+        sha256 = "095d9d470158c2c09638b460dee0fca4489b9e47f512ea168d9498f964c79b64";
     };
     onetab = {
         extid = "extension@one-tab.com";
@@ -31,9 +31,9 @@
     };
     sidebery = {
         extid = "{3c078156-979c-498b-8990-85f7987dd929}";
-        version = "5.6.1";
-        url = "https://addons.mozilla.org/firefox/downloads/file/4903712/sidebery-5.6.1.xpi";
-        sha256 = "e8a0a4b556ab7dd536897c1816af9d0918030223068ea6683a04376103a6caf2";
+        version = "5.7.0";
+        url = "https://addons.mozilla.org/firefox/downloads/file/5326602/sidebery-5.7.0.xpi";
+        sha256 = "a06f234d80eb7fde584b148ae084f8aea84f1655d46cbba34271c13f10f44fa5";
     };
     sponsorblock = {
         extid = "sponsorBlocker@ajay.app";
@@ -43,20 +43,20 @@
     };
     ublock-origin = {
         extid = "uBlock0@raymondhill.net";
-        version = "1.76.4";
-        url = "https://addons.mozilla.org/firefox/downloads/file/5257481/ublock_origin-1.76.4.xpi";
-        sha256 = "66d0e3f21ce3b32b1bc0a9399b93cb2c9aa598ef18805d92118c76f66e266c1e";
-    };
-    violentmonkey = {
-        extid = "{aecec67f-0d10-4fa7-b7c7-609a2db280cf}";
-        version = "2.50.0";
-        url = "https://addons.mozilla.org/firefox/downloads/file/5170937/violentmonkey-2.50.0.xpi";
-        sha256 = "5e074465c7fdd31934e5b4664e3d2eac54269df575a0c0db52c843fe9afd81df";
+        version = "1.77.4";
+        url = "https://addons.mozilla.org/firefox/downloads/file/5316374/ublock_origin-1.77.4.xpi";
+        sha256 = "5ffd52b863d5a02a639423e90252f7a7f8866c5599e360970f4d1f69dfc4b74a";
     };
     vimium-ff = {
         extid = "{d7742d87-e61d-4b78-b8a1-b469842139fa}";
         version = "2.4.2";
         url = "https://addons.mozilla.org/firefox/downloads/file/4717567/vimium_ff-2.4.2.xpi";
         sha256 = "131e2a67580e7ae9125ab19781159e61409fac47b441fc2782aab76396ead196";
+    };
+    violentmonkey = {
+        extid = "{aecec67f-0d10-4fa7-b7c7-609a2db280cf}";
+        version = "2.50.0";
+        url = "https://addons.mozilla.org/firefox/downloads/file/5170937/violentmonkey-2.50.0.xpi";
+        sha256 = "5e074465c7fdd31934e5b4664e3d2eac54269df575a0c0db52c843fe9afd81df";
     };
 }
