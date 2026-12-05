@@ -53,4 +53,10 @@
         url = "https://addons.mozilla.org/firefox/downloads/file/5170937/violentmonkey-2.50.0.xpi";
         sha256 = "5e074465c7fdd31934e5b4664e3d2eac54269df575a0c0db52c843fe9afd81df";
     };
+    vimium-ff = {
+        extid = "{d7742d87-e61d-4b78-b8a1-b469842139fa}";
+        version = "2.4.2";
+        url = "https://addons.mozilla.org/firefox/downloads/file/4717567/vimium_ff-2.4.2.xpi";
+        sha256 = "131e2a67580e7ae9125ab19781159e61409fac47b441fc2782aab76396ead196";
+    };
 }
