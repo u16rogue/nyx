@@ -31,7 +31,8 @@ The helper packages are not on `PATH`. The payload sets `NYX_HYPR_PATH` and only
 
 ## Config generation
 
-- `overridesOpts.monitors` is the only option, fed from `nyx.host.monitors` in `user.nix`. Without monitors the config is `hyprland.lua` as is. With monitors, `snippets.mkMonitor` lines and `mkWorkspaces` lines (enabled monitors only) are appended, so they land after the catch-all `hl.monitor` in the file.
+- `overridesOpts.monitors` is the only option, fed from `nyx.host.monitors` in `user.nix`. Without monitors the config is `hyprland.lua` as is. With monitors, `snippets.mkMonitor` lines, `mkWorkspaces` lines (enabled monitors only) and `mkBrightnessBinds` are appended, so they land after the catch-all `hl.monitor` in the file. Appended lines can call the file's top-level locals (`resolvePathCommand`).
+- The brightness keys are only bound for monitors with `backlight` set, with that device passed to brightnessctl. A plain `-c backlight` picked a gpu driver's dummy device on mistyriver, see [../nixos/mistyriver.md](../nixos/mistyriver.md).
 - `snippets.nix`: the output is `desc:<make> <model> [<serial>]` when `edid` is set, else the connector `id`. Mode defaults to `highrr`, position to `auto`.
 - `nix run .#hyprland` builds with stock hyprpaper, waybar, mako, fuzzel and ghostty, because `overrides/default.nix` uses `callPackage`. The user passes the nyx overrides explicitly.
 

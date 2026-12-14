@@ -7,6 +7,7 @@
             resolution = { x = 1920; y = 1200; };
             refreshrate = 60;
             scale = 1;
+            backlight = "amdgpu_bl*";
         };
 
         keys = {
@@ -72,10 +73,7 @@
             hardware.nvidia.powerManagement.enable = true;
             # The only sleep state is s2idle. Without S0ix the dgpu stays powered through it, the driver
             # reports support on this board but leaves it disabled.
-            # The panel hangs off the igpu (amdgpu_bl*). The driver's own nvidia_0 backlight controls
-            # nothing and is what brightness tools may pick first. Only drop the handler while the mux
-            # isn't switched to the dgpu.
-            boot.extraModprobeConfig = "options nvidia NVreg_EnableS0ixPowerManagement=1 NVreg_EnableBacklightHandler=0";
+            boot.extraModprobeConfig = "options nvidia NVreg_EnableS0ixPowerManagement=1";
 
             # No swap to hibernate to, an empty battery shuts down cleanly instead of losing power.
             services.upower = {

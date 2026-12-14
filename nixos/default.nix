@@ -241,6 +241,11 @@
                                 type = lib.types.number;
                                 default = 1;
                             };
+                            backlight = lib.mkOption {
+                                description = "Backlight device of a built-in panel, as brightnessctl names it (`/sys/class/backlight/<name>`, wildcards allowed, e.g. `amdgpu_bl*`). The brightness keys control it.";
+                                type = lib.types.nullOr lib.types.str;
+                                default = null;
+                            };
                             enabled = lib.mkOption {
                                 description = "Whether the display is enabled.";
                                 type = lib.types.bool;
