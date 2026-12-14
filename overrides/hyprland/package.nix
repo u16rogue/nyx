@@ -2,7 +2,7 @@
     inputs, pkgs, lib, writeText, writeShellApplication,
     hyprland,
     hyprpaper, waybar, mako, fuzzel, ghostty,
-    xwayland, grim, slurp, satty, wl-clipboard, procps, dbus, systemd, uwsm, xdg-utils,
+    xwayland, grim, slurp, satty, wl-clipboard, procps, dbus, systemd, uwsm, xdg-utils, brightnessctl,
     bibata-cursors,
     overridesOpts ? {}, ...
 }: let
@@ -25,7 +25,7 @@
         # Config commands use this for lookup without exporting it as PATH to apps.
         runtimeEnv.NYX_HYPR_PATH = lib.makeBinPath [
             hyprland hyprpaper waybar mako fuzzel ghostty
-            xwayland grim slurp satty wl-clipboard procps dbus systemd uwsm xdg-utils
+            xwayland grim slurp satty wl-clipboard procps dbus systemd uwsm xdg-utils brightnessctl
         ];
         text = /*bash*/ ''
             export NIXOS_OZONE_WL=1

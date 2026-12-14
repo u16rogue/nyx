@@ -49,6 +49,9 @@ end)
 hl.bind(mainMod .. " + SHIFT + GRAVE", hl.dsp.exec_cmd(resolvePathCommand("ghostty")))
 hl.bind(mainMod .. " + GRAVE", hl.dsp.exec_cmd(resolvePathCommand("fuzzel")))
 hl.bind(mainMod .. " + F1", hl.dsp.dpms({ action = "toggle" }))
+-- -n keeps the panel from going fully dark at the bottom of the range
+hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(resolvePathCommand("brightnessctl") .. " -q -c backlight set 5%+"), { repeating = true, locked = true })
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd(resolvePathCommand("brightnessctl") .. " -q -n -c backlight set 5%-"), { repeating = true, locked = true })
 hl.bind("CTRL + PRINT", function()
     local monitor = hl.get_monitor_at_cursor()
     local output = monitor and string.format("-o '%s'", monitor.name) or ""

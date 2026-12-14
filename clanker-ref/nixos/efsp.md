@@ -31,14 +31,14 @@ The app caches of the fake roots (`nixos/users/user.nix`) are partial mounts ins
 - Turning an existing preserved subdirectory into a partial one hides its content in `/persist` under the mount. Move it into the generation `next` points to before the reboot, never through `current/...` by hand.
 - The tmpfs root holds next to nothing on a desktop host (under 1M on mistylake). What is worth looking for is on `/persist` already, a `du` of the root finds no candidates.
 
-## Pending: migration on the other hosts
+## Moving existing content into a partial directory
 
-Only mistylake was migrated (2026-11-30). On mistyriver, and any other host where `user` ran the sandboxed apps, the old caches still sit in `/persist/home/user/.nyx/app-fake-root/<app>/...` and the user asked to be reminded.
+Both hosts with `user` (mistylake 2026-11-30, mistyriver 2026-12-14) are migrated. This is for the next directory that turns from preserved into partial.
 
-- Before the first reboot into a build with the nested partial directories: close the apps, `sudo .nyx-sbx/share/efsp-migrate.sh` (dry run), then `--apply`. The script is in an ignored directory and may only exist in the checkout it was written in. Without it, move each nested directory listed in `nixos/users/user.nix` from `/persist/home/user/<path>` to `/persist/.partial/<target of next>/home/user/<path>` and leave an empty directory behind.
-- Forgetting it breaks nothing. The apps start with cold caches, and the old content stays reachable under `/persist/home/user/...` (the mount only covers the `/home` path), where it can be deleted or still moved at any time.
-- remmina was removed from the user after the migration. Its fake root in `/persist/home/user/.nyx/app-fake-root/remmina` is a leftover on every host that had it.
-- Delete this section once the user says the other hosts are done.
+- Before the first reboot into the build: close the apps, then move `/persist/home/user/<path>` to `/persist/.partial/<target of next>/home/user/<path>` and leave an empty directory behind. `.nyx-sbx/share/efsp-migrate.sh` (ignored, only in the mistylake checkout) does it with a dry run by default and also copies live tmpfs state of newly preserved directories into `/persist`. Its path list is hardcoded from `nixos/users/user.nix`.
+- After the reboot the old content is hidden under the nested mount, also at its `/persist` path (see above). Nothing breaks, the apps start cold. It is reachable through a second mount of the device, read-write since the device is already mounted that way (`mount /dev/mapper/persist-luks /mnt/x`, `-o ro` is refused). Move the children (`find src -mindepth 1 -maxdepth 1 -exec mv -t dst {} +`), not the directory: the running mounts hold the generation directory's inode, replacing it leaves them on a deleted directory until the next boot.
+- `pgrep -f app-fake-root/` run over `ssh host '...'` matches the remote `bash -c` itself. Send such scripts with `ssh host bash -s < script`.
+- remmina was removed from the user. Its fake root `/persist/home/user/.nyx/app-fake-root/remmina` is a leftover on mistylake and mistyriver, the user was told.
 
 ## Testing
 

@@ -43,6 +43,8 @@
                 { directory = "/var/lib/NetworkManager"; mode = "0700"; } # secret_key (stable addresses, dhcp identity), leases
                 # Bluetooth
                 "/var/lib/bluetooth"
+                # asusd keeps what asusctl sets (charge limit, profiles, fan curves, keyboard lighting) here
+                "/etc/asusd"
             ];
             files = [
                 { file = "/etc/machine-id"; inInitrd = true; }
@@ -68,6 +70,19 @@
             services.asusd.enable = true;
             services.power-profiles-daemon.enable = true;
             hardware.nvidia.powerManagement.enable = true;
+            # The only sleep state is s2idle. Without S0ix the dgpu stays powered through it, the driver
+            # reports support on this board but leaves it disabled.
+            # The panel hangs off the igpu (amdgpu_bl*). The driver's own nvidia_0 backlight controls
+            # nothing and is what brightness tools may pick first. Only drop the handler while the mux
+            # isn't switched to the dgpu.
+            boot.extraModprobeConfig = "options nvidia NVreg_EnableS0ixPowerManagement=1 NVreg_EnableBacklightHandler=0";
+
+            # No swap to hibernate to, an empty battery shuts down cleanly instead of losing power.
+            services.upower = {
+                enable = true;
+                criticalPowerAction = "PowerOff";
+            };
+            services.fwupd.enable = true;
 
             system.stateVersion = "25.11";
             boot.initrd.availableKernelModules = [ "nvme" "xhci_pci" "thunderbolt" "usbhid" "rtsx_pci_sdmmc" ];

@@ -15,12 +15,12 @@ nyx is a NixOS flake: host and user configurations (`nixos/`), wrapped packages 
 - `ssm` runs on the host, not in the sandbox. Its run script has `host_steps` and `sandbox_steps` (`templates/ssm/.ssm/ssm`, `run.sh.mo`). Only the critical parts go into the sandbox: project inits and anything else that runs other programs or scripts while obtaining a project. Things that need host access (tokens, signing keys, the LAN) can be real host steps.
 - Host keys (`nyx.nixos.hosts.<host>.keys`) are `pub` plus the age encrypted `prv.age`, nothing else. A private key is checked by deriving its public key (`ssh-keygen -y -P "" -f`) and comparing type and body with `keys.pub`, in `scripts/nyx/nyx`, `nixos/nyxos-install` and `host-apply-keys`. A `prv.sha256` of the key file used to exist and was dropped on purpose: it published something derived from the secret for no gain, and the file hash also covers the comment and the random check bytes, so the same key re-saved stopped matching.
 - There is no python in the sandbox. `nix run --inputs-from . nixpkgs#python3` works.
-- Pending reminder for the user: the app cache migration to partial preservation was only done on mistylake. Bring it up when work touches `nixos/` or the user mentions mistyriver, see the pending section of [nixos/efsp.md](nixos/efsp.md). Remove this line with that section.
 
 ## File Index
 
 - [jj-config.md](jj-config.md): where a project's jj config lives (`.jj.toml`, `.jj/local.toml`, jj's own repo config in the home), how it is loaded, why not the repo config
-- [nixos/efsp.md](nixos/efsp.md): partial preservation, how it rides on the preservation module, the generation links, partial mounts nested in preserved directories, installer interaction
+- [nixos/efsp.md](nixos/efsp.md): partial preservation, how it rides on the preservation module, the generation links, partial mounts nested in preserved directories, installer interaction, moving existing content into a partial directory
+- [nixos/mistyriver.md](nixos/mistyriver.md): the G14 laptop, where asusd keeps its settings and why they are preserved, the stray nvidia backlight, brightness keys, how temporary ssh was done
 - [scripts/sbx-shell.md](scripts/sbx-shell.md): the sandbox's terms, mount and cover semantics, what is exposed inside, nix-develop, unwrapping the secrets key and trust, hazards
 - [scripts/jj-push.md](scripts/jj-push.md): first push of a new project, how the bookmark and its tracking come to exist, rejected alternatives, testing outside a sandbox
 - [scripts/repo-init.md](scripts/repo-init.md): forgejo repo plus github push mirror, why an ssh mirror with a deploy key, forgejo gotchas (ssh in PATH, LTS api), testing against a mock
