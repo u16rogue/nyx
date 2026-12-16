@@ -46,6 +46,10 @@ options:
     --remote <name>        rclone remote name on windows (default: linux-dev)
     --drive <letter>       drive letter on windows (default: X)
     --rw                   allow writes from windows (default: read only)
+    --watchdog <seconds>   unmount on windows once this machine has been
+                           unreachable for <seconds>, polled every 5s by a
+                           hidden powershell (default: off, the mount keeps
+                           retrying and resumes when rclone-serve is back)
     -h, --help
 
 env:
@@ -60,6 +64,30 @@ example:
 # psQuote <string>: single quoted powershell literal
 psQuote() {
     printf "'%s'" "${1//\'/\'\'}"
+}
+
+# psWatchdog: launches a hidden powershell that kills the mount $m once $h stopped answering on
+# the port for $watchdog seconds, it exits on its own when the mount goes away first. prints nothing
+# without --watchdog. the body is a literal here-string, its closing '@ has to stay at column 0
+psWatchdog() {
+    [[ -n "$watchdog" ]] || return 0
+    cat << EOF
+    \$body = @'
+\$down = \$null
+while (Get-Process -Id \$p -ErrorAction SilentlyContinue) {
+    \$c = [Net.Sockets.TcpClient]::new()
+    \$up = try { \$c.ConnectAsync(\$h, $port).Wait(1500) -and \$c.Connected } catch { \$false } finally { \$c.Dispose() }
+    if (\$up) { \$down = \$null }
+    elseif (-not \$down) { \$down = [Diagnostics.Stopwatch]::StartNew() }
+    elseif (\$down.Elapsed.TotalSeconds -ge $watchdog) { Stop-Process -Id \$p -Force; break }
+    Start-Sleep -Seconds 5
+}
+'@
+    \$vars = '\$p = {0}; \$h = ''{1}''; ' -f \$m.Id, (\$h -replace "'", "''")
+    \$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(\$vars + \$body))
+    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', \$enc
+    Write-Host "unmounting \$drive once \$h has been unreachable for ${watchdog}s"
+EOF
 }
 
 # psSnippet: the windows side setup, uses the globals resolved below
@@ -99,9 +127,14 @@ psSnippet() {
     rclone config delete \$remote *> \$null
     rclone config create \$remote $config_args --obscure > \$null
     if (\$LASTEXITCODE -ne 0) { Write-Error 'rclone config create failed'; return }
-    if (Test-Path "\$drive\\") { Write-Host "\$drive is already mounted"; return }
-    Start-Process rclone -WindowStyle Hidden -ArgumentList 'mount', "\${remote}:", \$drive, '--vfs-cache-mode', 'full', '--dir-cache-time', '2s', '--network-mode'
+    # remount so a rerun picks up changed mount flags
+    Get-CimInstance Win32_Process -Filter "Name='rclone.exe'" | Where-Object CommandLine -like "*mount \${remote}:*" | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }
+    for (\$i = 0; (Test-Path "\$drive\\") -and \$i -lt 20; \$i++) { Start-Sleep -Milliseconds 250 }
+    if (Test-Path "\$drive\\") { Write-Error "\$drive is in use by something else"; return }
+    # winfsp maps the default 0666 to an acl without execute, which makes running exes fail with access denied
+    \$m = Start-Process rclone -PassThru -WindowStyle Hidden -ArgumentList 'mount', "\${remote}:", \$drive, '--vfs-cache-mode', 'full', '--dir-cache-time', '2s', '--network-mode', '--file-perms', '0777', '--dir-perms', '0777'
     Write-Host "mounting \${remote}: (\$h) on \$drive"
+$(psWatchdog)
 }
 EOF
 }
@@ -114,6 +147,7 @@ user="dev"
 remote="linux-dev"
 drive="X"
 read_only=1
+watchdog=
 hosts=()
 inputs=()
 
@@ -129,6 +163,7 @@ while (( $# )); do
         --drive) drive="${2:?--drive needs a value}"; drive="${drive%:}"; shift 2 ;;
         --setup-port) setup_port="${2:?--setup-port needs a value}"; shift 2 ;;
         --rw) read_only=0; shift ;;
+        --watchdog) watchdog="${2:?--watchdog needs a value}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; inputs+=("$@"); break ;;
         -*) usage >&2; die "unknown option $1" ;;
@@ -148,6 +183,9 @@ setup_port="${setup_port:-$(( port + 1 ))}"
 [[ "$setup_port" =~ ^[0-9]+$ ]] || die "invalid setup port $setup_port"
 (( setup_port != port )) || die "the setup port has to differ from the port"
 [[ "$drive" =~ ^[A-Za-z]$ ]] || die "invalid drive letter $drive"
+if [[ -n "$watchdog" ]]; then
+    [[ "$watchdog" =~ ^[0-9]+$ ]] && (( watchdog = 10#$watchdog, watchdog > 0 )) || die "invalid watchdog timeout $watchdog, expected seconds > 0"
+fi
 
 # every input becomes a combine upstream `"<name>=<abs dir>"`
 declare -A seen=()
@@ -224,7 +262,7 @@ for h in "${hosts[@]}"; do printf '    irm http://%s:%s/%s/setup.txt | iex\n' "$
 printf '\n' >&2
 
 for name in "${!seen[@]}"; do printLog "${drive}:\\$name -> ${seen["$name"]}"; done
-printLog "serving over $proto on ${bind:-0.0.0.0}:$port$( (( read_only )) && printf ' (read only)'), setup on :$setup_port"
+printLog "serving over $proto on ${bind:-0.0.0.0}:$port$( (( read_only )) && printf ' (read only)'), setup on :$setup_port$([[ -n "$watchdog" ]] && printf ', windows unmounts after %ss down' "$watchdog")"
 
 serve_args=("$proto" ":combine:" --combine-upstreams "${upstreams[*]}" --addr "${bind}:$port" --user "$user" --pass "$pass")
 (( read_only )) && serve_args+=(--read-only)
