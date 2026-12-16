@@ -45,7 +45,10 @@ options:
     --user <name>          user for authentication (default: dev)
     --remote <name>        rclone remote name on windows (default: linux-dev)
     --drive <letter>       drive letter on windows (default: X)
-    --rw                   allow writes from windows (default: read only)
+    --rw                   allow writes from windows (default: read only). this
+                           turns on rclone's vfs cache, which writes need but
+                           which keeps serving a file's old content after it
+                           changed here, rerun the setup to see a rebuild
     --watchdog <seconds>   unmount on windows once this machine has been
                            unreachable for <seconds>, polled every 5s by a
                            hidden powershell (default: off, the mount keeps
@@ -98,6 +101,12 @@ psSnippet() {
     local hosts_list
     hosts_list="$(IFS=,; printf '%s' "${ps_hosts[*]}")"
 
+    # a file that went through the vfs cache keeps its cached size and content after the server
+    # side changed, a rebuilt exe keeps running the old build until the remount. read only there's
+    # nothing for the cache to do, writes need it
+    local cache_mode="full"
+    (( read_only )) && cache_mode="off"
+
     local config_args
     case "$proto" in
         sftp) config_args="sftp \"host=\$h\" 'port=$port' $(psQuote "user=$user") $(psQuote "pass=$pass") 'known_hosts_file=none'" ;;
@@ -132,7 +141,7 @@ psSnippet() {
     for (\$i = 0; (Test-Path "\$drive\\") -and \$i -lt 20; \$i++) { Start-Sleep -Milliseconds 250 }
     if (Test-Path "\$drive\\") { Write-Error "\$drive is in use by something else"; return }
     # winfsp maps the default 0666 to an acl without execute, which makes running exes fail with access denied
-    \$m = Start-Process rclone -PassThru -WindowStyle Hidden -ArgumentList 'mount', "\${remote}:", \$drive, '--vfs-cache-mode', 'full', '--dir-cache-time', '2s', '--network-mode', '--file-perms', '0777', '--dir-perms', '0777'
+    \$m = Start-Process rclone -PassThru -WindowStyle Hidden -ArgumentList 'mount', "\${remote}:", \$drive, '--vfs-cache-mode', '$cache_mode', '--dir-cache-time', '2s', '--network-mode', '--file-perms', '0777', '--dir-perms', '0777'
     Write-Host "mounting \${remote}: (\$h) on \$drive"
 $(psWatchdog)
 }
