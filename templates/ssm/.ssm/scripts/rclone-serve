@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# serves one or more directories from the dev env so a windows machine can mount them as a drive
-# with rclone + winfsp and always see the latest build, no system service on linux needed.
-# every directory shows up as <drive>:\<name>, the credentials are generated once and persisted so
-# the printed `irm | iex` setup one-liner only has to be run once on windows.
+# serves one or more directories from the dev env so a windows machine always sees the latest build
+# on a drive letter, no system service on linux needed. read only (the default) windows keeps a local
+# copy synced with rclone and maps it with subst, --rw mounts with rclone + winfsp instead.
+# every directory shows up as <drive>:\<name>, the credentials and the setup url are generated once
+# and persisted so the printed `irm | iex` setup one-liner only has to be run once on windows.
 
 set -o pipefail
 
@@ -24,16 +25,21 @@ die() {
 }
 
 usage() {
-    echo \
-"--------------------------------------------------------------------------------
+    cat << 'EOF'
+--------------------------------------------------------------------------------
 rclone-serve [options] <dir|name=dir>...
 --------------------------------------------------------------------------------
-serves every <dir> for a windows machine to mount, each one shows up as
-<drive>:\\<name> where <name> is the directory's basename unless given with
+serves every <dir> to a windows machine, each one shows up as
+<drive>:\<name> where <name> is the directory's basename unless given with
 name=dir. prints the firewall commands for this machine and a powershell
-one-liner (irm | iex) that installs, configures and mounts everything on
-windows. the setup script it fetches is served under a random per-run url on
-the setup port while rclone-serve runs.
+one-liner (irm | iex) that sets everything up on windows, run it in a normal
+(not administrator) powershell. its url stays the same across runs.
+
+read only (the default) windows keeps a local copy in
+%TEMP%\rclone-serve\<remote> mapped to <drive>: with subst, synced within ~2s
+of a change here. replaced files are moved aside first, so a rebuild lands
+even while the old exe or dll is loaded, which a winfsp mount can't do. every
+setup run starts from an empty copy and opens the drive in explorer.
 
 options:
     --proto <sftp|webdav>  protocol to serve (default: sftp)
@@ -46,22 +52,23 @@ options:
     --remote <name>        rclone remote name on windows (default: linux-dev)
     --drive <letter>       drive letter on windows (default: X)
     --rw                   allow writes from windows (default: read only). this
-                           turns on rclone's vfs cache, which writes need but
-                           which keeps serving a file's old content after it
-                           changed here, rerun the setup to see a rebuild
-    --watchdog <seconds>   unmount on windows once this machine has been
-                           unreachable for <seconds>, polled every 5s by a
-                           hidden powershell (default: off, the mount keeps
-                           retrying and resumes when rclone-serve is back)
+                           mounts with rclone + winfsp instead of a local copy,
+                           a rebuild of a file windows has open may need a
+                           rerun of the setup to show up
+    --watchdog <seconds>   drop the drive on windows once this machine has been
+                           unreachable for <seconds>, a copy is deleted with it
+                           (default: off, the copy stays and resumes syncing
+                           when rclone-serve is back, a mount keeps retrying)
     -h, --help
 
 env:
     RCLONE_SERVE_PASS      password to use instead of the persisted one in
-                           \${XDG_STATE_HOME:-~/.local/state}/rclone-serve/pass
+                           ${XDG_STATE_HOME:-~/.local/state}/rclone-serve/pass
 
 example:
     rclone-serve ./zig-out tools=../tools/zig-out
---------------------------------------------------------------------------------"
+--------------------------------------------------------------------------------
+EOF
 }
 
 # psQuote <string>: single quoted powershell literal
@@ -69,43 +76,60 @@ psQuote() {
     printf "'%s'" "${1//\'/\'\'}"
 }
 
-# psWatchdog: launches a hidden powershell that kills the mount $m once $h stopped answering on
-# the port for $watchdog seconds, it exits on its own when the mount goes away first. prints nothing
-# without --watchdog. the body is a literal here-string, its closing '@ has to stay at column 0
-psWatchdog() {
-    [[ -n "$watchdog" ]] || return 0
-    cat << EOF
-    \$body = @'
-\$down = \$null
-while (Get-Process -Id \$p -ErrorAction SilentlyContinue) {
-    \$c = [Net.Sockets.TcpClient]::new()
-    \$up = try { \$c.ConnectAsync(\$h, $port).Wait(1500) -and \$c.Connected } catch { \$false } finally { \$c.Dispose() }
-    if (\$up) { \$down = \$null }
-    elseif (-not \$down) { \$down = [Diagnostics.Stopwatch]::StartNew() }
-    elseif (\$down.Elapsed.TotalSeconds -ge $watchdog) { Stop-Process -Id \$p -Force; break }
-    Start-Sleep -Seconds 5
+# the windows side below is literal powershell. Sync-Copy is shared by the setup and the helper.
+# --backup-dir moves a replaced file aside instead of overwriting it, which windows allows even while
+# it's loaded (a running exe, a dll in use, explorer's icon extraction). rclone moves it aside before
+# copying the new one, so it downloads into staging first and the gap is a local copy
+read -r -d '' ps_sync << 'EOF'
+function Sync-Copy {
+    rclone sync "${remote}:" "$root\staging" --log-level ERROR --log-file "$root\sync.log"
+    if ($LASTEXITCODE -ne 0) { return $false }
+    rclone sync "$root\staging" "$root\mirror" --backup-dir "$root\old" --suffix ".$([DateTime]::UtcNow.Ticks)" --log-level ERROR --log-file "$root\sync.log"
+    $LASTEXITCODE -eq 0
 }
-'@
-    \$vars = '\$p = {0}; \$h = ''{1}''; ' -f \$m.Id, (\$h -replace "'", "''")
-    \$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(\$vars + \$body))
-    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', \$enc
-    Write-Host "unmounting \$drive once \$h has been unreachable for ${watchdog}s"
 EOF
+
+# the helper runs hidden and outlives the setup, its values come from a `$vars` prefix the setup
+# builds. it polls the stamp rclone-serve publishes next to the setup script. read only it syncs once
+# the stamp changed and held still for a poll (a build writes over a while), and every 5 minutes
+# anyway since windows' temp cleanup may thin out the copy by age. --rw only starts it for the
+# watchdog, which drops the drive and its folder once the stamp has been unreachable for that long
+read -r -d '' ps_helper << 'EOF'
+$ProgressPreference = 'SilentlyContinue'
+Set-Content -Path "$root\helper.pid" -Value $PID
+$prev = $last
+$down = $null
+$since_sync = [Diagnostics.Stopwatch]::StartNew()
+while (-not $mount -or (Get-Process -Id $mount -ErrorAction SilentlyContinue)) {
+    Start-Sleep -Seconds 1
+    $cur = try { ([string](Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 $stamp_url).Content).Trim() } catch { $null }
+    if ($null -eq $cur) {
+        if (-not $down) { $down = [Diagnostics.Stopwatch]::StartNew() }
+        if ($watchdog -gt 0 -and $down.Elapsed.TotalSeconds -ge $watchdog) { break }
+        continue
+    }
+    $down = $null
+    if ($mount) { continue }
+    if (($cur -ne $last -and $cur -eq $prev) -or $since_sync.Elapsed.TotalMinutes -ge 5) {
+        if (Sync-Copy) { $last = $cur }
+        $since_sync.Restart()
+    }
+    $prev = $cur
+    Get-ChildItem "$root\old" -File -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
+# files something still holds stay, the next setup removes them
+if ($mount) { Stop-Process -Id $mount -Force -ErrorAction SilentlyContinue } else { subst $drive /d }
+Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+EOF
 
-# psSnippet: the windows side setup, uses the globals resolved below
+# psSnippet: the windows setup, uses the globals resolved below. the helper is pasted into a literal
+# here-string, its closing '@ has to stay at column 0
 psSnippet() {
-    local -a ps_hosts=()
-    local h
-    for h in "${hosts[@]}"; do ps_hosts+=("$(psQuote "$h")"); done
-    local hosts_list
-    hosts_list="$(IFS=,; printf '%s' "${ps_hosts[*]}")"
-
-    # a file that went through the vfs cache keeps its cached size and content after the server
-    # side changed, a rebuilt exe keeps running the old build until the remount. read only there's
-    # nothing for the cache to do, writes need it
-    local cache_mode="full"
-    (( read_only )) && cache_mode="off"
+    local hosts_list='' h
+    for h in "${hosts[@]}"; do hosts_list+="${hosts_list:+,}$(psQuote "$h")"; done
+    # explorer opens on the served directory when there's only one, on the drive otherwise
+    local open_path="${drive}:\\"
+    (( ${#seen[@]} == 1 )) && open_path+="${!seen[*]}"
 
     local config_args
     case "$proto" in
@@ -113,20 +137,50 @@ psSnippet() {
         webdav) config_args="webdav \"url=http://\${h}:$port/\" 'vendor=rclone' $(psQuote "user=$user") $(psQuote "pass=$pass")" ;;
     esac
 
-    cat << EOF
-# rclone-serve setup: installs rclone + winfsp, points the '$remote' remote at the
-# first reachable host and mounts it on ${drive}: in the background. safe to rerun.
-# unmount: Get-CimInstance Win32_Process -Filter "Name='rclone.exe'" | ? CommandLine -like '*mount $remote:*' | % { Stop-Process -Id \$_.ProcessId }
-& {
-    \$remote = $(psQuote "$remote"); \$drive = '${drive}:'; \$port = $port
-    function Update-Path { \$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') }
-    if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) {
-        winget install --exact --id Rclone.Rclone --accept-source-agreements --accept-package-agreements; Update-Path
-        if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) { Write-Error 'rclone install failed'; return }
-    }
+    local mode_block
+    if (( read_only )); then
+        mode_block="$(cat << EOT
+    # a local copy instead of a mount: winfsp keeps a file's old size and content while anything has
+    # it open (explorer drawing the icon is enough), and rclone never tells it that a file changed
+    New-Item -ItemType Directory -Force "\$root\\mirror" | Out-Null
+    Write-Host "copying \${remote}: (\$h) to \$root\\mirror"
+    if (-not (Sync-Copy)) { Write-Error "copying failed, see \$root\\sync.log"; return }
+    \$out = subst \$drive "\$root\\mirror" 2>&1
+    if (\$LASTEXITCODE -ne 0 -or -not (Test-Path "\$drive\\")) { Write-Error "mapping \$drive failed: \$out"; return }
+    Write-Host "\$drive is a local copy of \${remote}:, kept in sync within ~2s of a change"
+    Write-Host "to remove it: Stop-Process -Id (Get-Content '\$root\\helper.pid'); subst \$drive /d; Remove-Item -Recurse -Force '\$root'"
+EOT
+)"
+    else
+        mode_block="$(cat << EOT
+    # writes have to reach linux, so --rw mounts
     if (-not (Test-Path "\${env:ProgramFiles(x86)}\\WinFsp\\bin")) {
         winget install --exact --id WinFsp.WinFsp --accept-source-agreements --accept-package-agreements
         if (-not (Test-Path "\${env:ProgramFiles(x86)}\\WinFsp\\bin")) { Write-Error 'winfsp install failed'; return }
+    }
+    # winfsp maps the default 0666 to an acl without execute, running exes then fails with access denied
+    \$mount = (Start-Process rclone -PassThru -WindowStyle Hidden -ArgumentList 'mount', "\${remote}:", \$drive, '--vfs-cache-mode', 'full', '--dir-cache-time', '2s', '--network-mode', '--file-perms', '0777', '--dir-perms', '0777').Id
+    Write-Host "mounting \${remote}: (\$h) on \$drive"
+EOT
+)"
+    fi
+
+    cat << EOF
+# rclone-serve setup: installs rclone, points the '$remote' remote at the first reachable host
+# and puts it on ${drive}: in the background. safe to rerun.
+& {
+    \$ProgressPreference = 'SilentlyContinue'
+    \$remote = $(psQuote "$remote"); \$drive = '${drive}:'; \$port = $port; \$watchdog = ${watchdog:-0}; \$mount = 0
+    \$root = Join-Path \$env:TEMP "rclone-serve\\\$remote"
+$ps_sync
+    # with uac an elevated shell has its own drive letters, explorer and everything started normally can't see them
+    \$elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    \$uac = (Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -ErrorAction SilentlyContinue).EnableLUA -ne 0
+    if (\$elevated -and \$uac) { Write-Error "this is an administrator powershell, \$drive would only be visible to elevated programs. run it in a normal powershell"; return }
+    if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) {
+        winget install --exact --id Rclone.Rclone --accept-source-agreements --accept-package-agreements
+        \$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+        if (-not (Get-Command rclone -ErrorAction SilentlyContinue)) { Write-Error 'rclone install failed'; return }
     }
     \$h = @($hosts_list) | Where-Object {
         \$c = [Net.Sockets.TcpClient]::new()
@@ -136,14 +190,40 @@ psSnippet() {
     rclone config delete \$remote *> \$null
     rclone config create \$remote $config_args --obscure > \$null
     if (\$LASTEXITCODE -ne 0) { Write-Error 'rclone config create failed'; return }
-    # remount so a rerun picks up changed mount flags
+
+    # take down what an earlier run left: helpers of this remote, found by the variables their encoded
+    # command starts with since the copy moved between versions, mounts of this remote and drive
+    # mappings of any of its copies. windows keeps a trailing space on Start-Process command lines
+    \$helper_prefix = "\`\$remote = '" + (\$remote -replace "'", "''") + "';"
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { \$_.ProcessId -ne \$PID -and \$_.CommandLine -like '*-EncodedCommand *' } | ForEach-Object {
+        \$text = try { [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String((\$_.CommandLine.Trim() -split '\\s+')[-1])) } catch { '' }
+        if (\$text.StartsWith(\$helper_prefix) -and \$text -like '*helper.pid*') { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
     Get-CimInstance Win32_Process -Filter "Name='rclone.exe'" | Where-Object CommandLine -like "*mount \${remote}:*" | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }
+    \$mapped = (subst) | Where-Object { \$_.StartsWith("\$drive\\: => ") }
+    if (\$mapped -and \$mapped.EndsWith("\\rclone-serve\\\$remote\\mirror")) { subst \$drive /d; \$mapped = \$null }
     for (\$i = 0; (Test-Path "\$drive\\") -and \$i -lt 20; \$i++) { Start-Sleep -Milliseconds 250 }
+    # a mapping whose folder is gone fails Test-Path but still takes the letter
+    if (\$mapped) { Write-Error "\$drive is mapped to something else (\$mapped), free it with: subst \$drive /d"; return }
     if (Test-Path "\$drive\\") { Write-Error "\$drive is in use by something else"; return }
-    # winfsp maps the default 0666 to an acl without execute, which makes running exes fail with access denied
-    \$m = Start-Process rclone -PassThru -WindowStyle Hidden -ArgumentList 'mount', "\${remote}:", \$drive, '--vfs-cache-mode', '$cache_mode', '--dir-cache-time', '2s', '--network-mode', '--file-perms', '0777', '--dir-perms', '0777'
-    Write-Host "mounting \${remote}: (\$h) on \$drive"
-$(psWatchdog)
+    # every run starts from an empty copy so nothing of an earlier project or run piles up
+    Remove-Item -Recurse -Force \$root -ErrorAction SilentlyContinue
+    \$stamp_url = "http://\${h}:$setup_port/$token/stamp.txt"
+    \$last = try { ([string](Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 \$stamp_url).Content).Trim() } catch { '' }
+
+$mode_block
+    if (-not \$mount -or \$watchdog -gt 0) {
+        \$body = @'
+$ps_sync
+$ps_helper
+'@
+        \$vars = '\$remote = {0}; \$drive = {1}; \$root = {2}; \$stamp_url = {3}; \$last = {4}; \$watchdog = {5}; \$mount = {6}' -f ((\$remote, \$drive, \$root, \$stamp_url, \$last | ForEach-Object { "'" + (\$_ -replace "'", "''") + "'" }) + \$watchdog, \$mount)
+        New-Item -ItemType Directory -Force \$root | Out-Null
+        \$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(\$vars + "\`n" + \$body))
+        Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', \$enc
+    }
+    if (\$watchdog -gt 0) { Write-Host "dropping \$drive once \$h has been unreachable for \${watchdog}s" }
+    Start-Process explorer.exe $(psQuote "$open_path")
 }
 EOF
 }
@@ -193,7 +273,8 @@ setup_port="${setup_port:-$(( port + 1 ))}"
 (( setup_port != port )) || die "the setup port has to differ from the port"
 [[ "$drive" =~ ^[A-Za-z]$ ]] || die "invalid drive letter $drive"
 if [[ -n "$watchdog" ]]; then
-    [[ "$watchdog" =~ ^[0-9]+$ ]] && (( watchdog = 10#$watchdog, watchdog > 0 )) || die "invalid watchdog timeout $watchdog, expected seconds > 0"
+    [[ "$watchdog" =~ ^0*[1-9][0-9]*$ ]] || die "invalid watchdog timeout $watchdog, expected seconds > 0"
+    watchdog=$(( 10#$watchdog ))
 fi
 
 # every input becomes a combine upstream `"<name>=<abs dir>"`
@@ -220,6 +301,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 missing_cmds=()
 missing_pkgs=()
 if ! command -v "rclone" &> /dev/null; then missing_cmds+=("rclone"); missing_pkgs+=("nixpkgs#rclone"); fi
+if ! command -v "inotifywait" &> /dev/null; then missing_cmds+=("inotifywait"); missing_pkgs+=("nixpkgs#inotify-tools"); fi
 if (( ${#missing_cmds[@]} )); then
     if [[ -n "${_SOFTDEPS_REEXEC:-}" ]]; then die "still missing after nix shell: ${missing_cmds[*]}"; fi
     if ! command -v "nix" &> /dev/null; then die "missing dependencies, please install: ${missing_cmds[*]}"; fi
@@ -227,17 +309,24 @@ if (( ${#missing_cmds[@]} )); then
     _SOFTDEPS_REEXEC=1 exec nix --extra-experimental-features 'nix-command flakes' shell --inputs-from "$script_dir" "${missing_pkgs[@]}" --command "${BASH_SOURCE[0]}" "${args[@]}"
 fi
 
-pass="${RCLONE_SERVE_PASS:-}"
-if [[ -z "$pass" ]]; then
-    pass_file="${XDG_STATE_HOME:-$HOME/.local/state}/rclone-serve/pass"
-    if [[ ! -s "$pass_file" ]]; then
-        mkdir -p -- "$(dirname -- "$pass_file")" || die "failed to create $(dirname -- "$pass_file")"
-        ( umask 077 && head -c 24 /dev/urandom | base64 | tr -d '/+=\n' > "$pass_file" ) || die "failed to create $pass_file"
-        printLog "generated a new password in $pass_file"
+# secretRead <name> <bytes>: a random secret persisted in the state dir, generated on first use
+secretRead() {
+    local file="${XDG_STATE_HOME:-$HOME/.local/state}/rclone-serve/$1"
+    if [[ ! -s "$file" ]]; then
+        mkdir -p -- "$(dirname -- "$file")" || die "failed to create $(dirname -- "$file")"
+        ( umask 077 && head -c "$2" /dev/urandom | base64 | tr -d '/+=\n' > "$file" ) || die "failed to create $file"
+        printLog "generated a new $1 in $file"
     fi
-    pass="$(< "$pass_file")"
-    [[ -n "$pass" ]] || die "failed to read $pass_file"
-fi
+    local secret
+    secret="$(< "$file")"
+    [[ -n "$secret" ]] || die "failed to read $file"
+    printf '%s' "$secret"
+}
+
+pass="${RCLONE_SERVE_PASS:-}"
+[[ -n "$pass" ]] || pass="$(secretRead pass 24)" || exit 1
+# persisted so the setup url, and with it the windows helper's stamp url, survives a restart
+token="$(secretRead token 18)" || exit 1
 
 if (( ! ${#hosts[@]} )) && [[ -n "$bind" && "$bind" != 0.0.0.0 ]]; then hosts=("$bind"); fi
 if (( ! ${#hosts[@]} )) && command -v "ip" &> /dev/null; then
@@ -251,29 +340,72 @@ fi
 # the setup script holds the password so it lives in a private temp dir behind a random url,
 # `.txt` so it's served as text/plain which irm hands to iex as a string
 setup_dir="$(mktemp -d)" || die "failed to create a temp dir for the setup script"
-setup_pid=
+background_pids=()
 cleanup() {
-    [[ -n "$setup_pid" ]] && kill "$setup_pid" 2> /dev/null
+    (( ${#background_pids[@]} )) && kill "${background_pids[@]}" 2> /dev/null
     rm -rf -- "$setup_dir"
 }
 trap cleanup EXIT
 psSnippet > "$setup_dir/setup.txt" || die "failed to write the setup script"
-token="$(head -c 18 /dev/urandom | base64 | tr -d '/+=\n')"
-rclone serve http "$setup_dir" --addr "${bind}:$setup_port" --baseurl "/$token" --read-only --log-level ERROR &
-setup_pid=$!
+
+# stamp.txt fingerprints names, sizes and mtimes of everything served, the windows helper polls it
+# and syncs when it changed. fixed length so a stale cached size can't cut it short. recomputed when
+# inotify reports a change, a build's burst of events is drained first. a deleted served directory
+# (a clean build) restarts the watch, and while one is missing it's looked for every second. every
+# 30s without events it's recomputed anyway as a safety net
+stampWrite() {
+    local last=
+    stampUpdate() {
+        local cur
+        cur="$(find "${seen[@]}" -printf '%p\t%s\t%T@\n' 2> /dev/null | LC_ALL=C sort | md5sum | cut -c1-32)"
+        [[ "$cur" == "$last" ]] && return
+        printf '%s\n' "$cur" > "$setup_dir/.stamp.tmp" && mv -f -- "$setup_dir/.stamp.tmp" "$setup_dir/stamp.txt"
+        last="$cur"
+    }
+    local watcher=
+    trap 'kill "$watcher" 2> /dev/null; exit 0' TERM INT
+    while :; do
+        stampUpdate
+        local -a watched=()
+        local dir
+        for dir in "${seen[@]}"; do [[ -d "$dir" ]] && watched+=("$dir"); done
+        if (( ! ${#watched[@]} )); then sleep 1; continue; fi
+        local timeout=30
+        (( ${#watched[@]} < ${#seen[@]} )) && timeout=1
+        local events
+        exec {events}< <(exec inotifywait -m -r -q -e close_write,create,delete,move,attrib,delete_self --format x "${watched[@]}" 2> /dev/null)
+        watcher=$!
+        while read -r -t "$timeout" -u "$events" _; do
+            while read -r -t 0.2 -u "$events" _; do :; done
+            stampUpdate
+            # inotifywait keeps running without watches once a watched directory is deleted
+            local gone=0
+            for dir in "${watched[@]}"; do [[ -d "$dir" ]] || gone=1; done
+            (( gone )) && break
+        done
+        kill "$watcher" 2> /dev/null
+        exec {events}<&-
+    done
+}
+stampWrite &
+background_pids+=($!)
+
+# both servers keep a vfs with a directory cache, rclone's default of 5m hides a rebuild that long
+rclone serve http "$setup_dir" --addr "${bind}:$setup_port" --baseurl "/$token" --read-only --dir-cache-time 1s --log-level ERROR &
+background_pids+=($!)
 
 printf '\n\033[1mnixos firewall\033[0m (temporary, gone on the next firewall reload)\n' >&2
 printf '    sudo nixos-firewall-tool open tcp %s && sudo nixos-firewall-tool open tcp %s\n' "$port" "$setup_port" >&2
 printf '    sudo nixos-firewall-tool reset    # to close them again\n' >&2
-printf '\n\033[1mwindows\033[0m (paste into powershell)\n' >&2
+printf '\n\033[1mwindows\033[0m (paste into a normal powershell)\n' >&2
 for h in "${hosts[@]}"; do printf '    irm http://%s:%s/%s/setup.txt | iex\n' "$h" "$setup_port" "$token"; done
 (( ${#hosts[@]} > 1 )) && printf '    (one per detected ip, pick the one windows can reach)\n' >&2
 printf '\n' >&2
 
 for name in "${!seen[@]}"; do printLog "${drive}:\\$name -> ${seen["$name"]}"; done
-printLog "serving over $proto on ${bind:-0.0.0.0}:$port$( (( read_only )) && printf ' (read only)'), setup on :$setup_port$([[ -n "$watchdog" ]] && printf ', windows unmounts after %ss down' "$watchdog")"
+printLog "serving over $proto on ${bind:-0.0.0.0}:$port$( (( read_only )) && printf ' (read only, windows keeps a synced local copy)' || printf ' (read write, windows mounts)'), setup on :$setup_port$([[ -n "$watchdog" ]] && printf ', windows drops the drive after %ss down' "$watchdog")"
 
-serve_args=("$proto" ":combine:" --combine-upstreams "${upstreams[*]}" --addr "${bind}:$port" --user "$user" --pass "$pass")
+serve_args=("$proto" ":combine:" --combine-upstreams "${upstreams[*]}" --addr "${bind}:$port" --user "$user" --pass "$pass" --dir-cache-time 1s)
 (( read_only )) && serve_args+=(--read-only)
 # not exec'd so the trap can stop the setup server and remove the script once this exits
 rclone serve "${serve_args[@]}"

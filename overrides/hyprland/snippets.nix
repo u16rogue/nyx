@@ -13,8 +13,6 @@ in {
             refreshrate = lib.optionalString (monitor.refreshrate != null) "@${builtins.toJSON monitor.refreshrate}";
             position = if monitor.position == null then "auto" else "${toString monitor.position.x}x${toString monitor.position.y}";
         in ''hl.monitor({ output = ${builtins.toJSON (mkOutput monitor)}, mode = "${mode}${refreshrate}", position = "${position}", scale = ${toString monitor.scale} })'';
-    # Brightness keys for the monitors that name a backlight. Picking the device matters: brightnessctl
-    # would take the first one in the class, which can be a gpu driver's dummy (nvidia_0).
     mkBrightnessBinds = monitors: let
         devices = map (monitor: monitor.backlight) (builtins.filter (monitor: monitor.enabled && monitor.backlight != null) monitors);
         command = flags: step: lib.concatMapStringsSep '' .. " ; " .. '' (device:
