@@ -239,7 +239,7 @@ require('gitsigns').setup({
 -- More than one change also gets an `all` group, the stack as if it were one change.
 -- `:'<,'>jj squash [change]` moves what `@` changed on the selected lines into a change below it,
 -- or does nothing at all if that would conflict (lua/jj/squash.lua). Without a change it asks.
--- `:jj who` toggles who wrote each line of the buffer, a clanker's in yellow (lua/jj/who.lua).
+-- `:jj who` toggles who wrote each line of every file, a clanker's in yellow (lua/jj/who.lua).
 -- In the review: `]f`/`[f` file, `]c`/`[c` hunk, `gw` who wrote the lines, `gf` (or `<CR>` on a file) opens the file in its place, `q` closes.
 vim.api.nvim_create_user_command('Jj', function(opts) require('jj').command(opts) end, {
     nargs    = '+',

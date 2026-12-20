@@ -1,4 +1,4 @@
--- `:jj who`: who wrote each line of the buffer, like `jj who <file>`. Toggles per buffer.
+-- `:jj who`: who wrote each line of every file, like `jj who <file>`. One toggle for all of them.
 -- Right aligned next to the text: the name is on the first line of a run and a bar continues it,
 -- yellow for a clanker. The rows are tinted the same way so the eye gets from the text to the name,
 -- two strengths taking turns so a run ends where the next one starts.
@@ -12,7 +12,8 @@ local M = {}
 local ns    = vim.api.nvim_create_namespace('jj_who')
 local group = vim.api.nvim_create_augroup('jj_who', { clear = true })
 
-local shown = {} -- the buffers `:jj who` is on for
+-- `report` is the buffer whose failure is worth telling, `generation` is bumped by every toggle
+local state = { on = false, generation = 0 }
 
 -- one line per line of the file: change, commit, whether a clanker wrote it, who (as `jj who` has it)
 local template = table.concat({
@@ -86,44 +87,82 @@ function M.marksSet(buf, lines, ids, rows)
     end
 end
 
-local function bufferHide(buf)
-    shown[buf] = nil
-    vim.api.nvim_clear_autocmds({ group = group, buffer = buf })
-    M.marksClear(buf)
+-- [[ `:jj who` ]]
+-- On or off for every file at once. The buffers are annotated one after the other, a jj call of each
+-- snapshots the working copy and parallel snapshots only wait on each other's lock.
+
+local queue   = {} -- buffers waiting to be annotated, in order
+local queued  = {} -- the same as a set
+local running = false
+
+local function bufferIsFile(buf)
+    return vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == '' and vim.api.nvim_buf_get_name(buf) ~= ''
 end
 
--- jj reads the disk, so this is the file as it was last written
-local function bufferLoad(buf, on_fail)
+-- jj reads the disk, so this is the file as it was last written. `on_done(err)` is called either way.
+local function bufferLoad(buf, on_done)
     local file = vim.uv.fs_realpath(vim.api.nvim_buf_get_name(buf))
-    if not file then return on_fail('not a file') end
+    if not file then return on_done('not a file') end
+    local mine = state.generation
     jj.run({ 'root', '--ignore-working-copy' }, vim.fs.dirname(file), function(res)
-        if res.code ~= 0 then return on_fail(res.stderr) end
+        if res.code ~= 0 then return on_done(res.stderr) end
         local root = vim.uv.fs_realpath(vim.trim(res.stdout)) or vim.trim(res.stdout)
         local path = vim.fs.relpath(root, file)
-        if not path then return on_fail('not inside ' .. root) end
+        if not path then return on_done('not inside ' .. root) end
         M.linesRead(root, '@', path, true, function(lines, err)
-            if not shown[buf] then return end
-            if not lines then return on_fail(err) end
-            M.marksSet(buf, lines, nil, true)
+            if not lines then return on_done(err) end
+            if state.on and state.generation == mine and bufferIsFile(buf) then M.marksSet(buf, lines, nil, true) end
+            on_done()
         end)
     end)
 end
 
-function M.toggle()
-    local buf = vim.api.nvim_get_current_buf()
-    if shown[buf] then return bufferHide(buf) end
-    if vim.bo[buf].buftype ~= '' or vim.api.nvim_buf_get_name(buf) == '' then return jj.errorNotify('not a file') end
-    -- the lines of an unsaved buffer are not the lines jj knows
-    if vim.bo[buf].modified then return jj.errorNotify(vim.fn.expand('%:t') .. ' has unsaved changes') end
+local function queuePump()
+    if running then return end
+    local buf = table.remove(queue, 1)
+    if not buf then return end
+    queued[buf] = nil
+    running = true
+    bufferLoad(buf, function(err)
+        running = false
+        -- only the buffer that was current when it was turned on reports, the others are skipped quietly
+        if err and state.report == buf then jj.errorNotify(err) end
+        if state.report == buf then state.report = nil end
+        queuePump()
+    end)
+end
 
-    shown[buf] = true
-    local function fail(msg)
-        bufferHide(buf)
-        jj.errorNotify(msg)
+local function bufferQueue(buf)
+    -- the lines of an unsaved buffer are not the lines jj knows, its next write loads it
+    if not state.on or queued[buf] or not bufferIsFile(buf) or vim.bo[buf].modified then return end
+    queued[buf] = true
+    table.insert(queue, buf)
+    queuePump()
+end
+
+function M.toggle()
+    state.on = not state.on
+    state.generation = state.generation + 1
+    queue, queued = {}, {}
+    vim.api.nvim_clear_autocmds({ group = group })
+    if not state.on then
+        for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+            if bufferIsFile(buf) then M.marksClear(buf) end
+        end
+        return
     end
-    bufferLoad(buf, fail)
-    vim.api.nvim_create_autocmd('BufWritePost', { group = group, buffer = buf, callback = function() bufferLoad(buf, fail) end })
-    vim.api.nvim_create_autocmd({ 'BufDelete', 'BufWipeout' }, { group = group, buffer = buf, callback = function() shown[buf] = nil end })
+
+    local current = vim.api.nvim_get_current_buf()
+    if bufferIsFile(current) and vim.bo[current].modified then
+        jj.errorNotify(vim.fn.expand('%:t') .. ' has unsaved changes, it shows once written')
+    end
+    state.report = current
+    bufferQueue(current)
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do bufferQueue(buf) end
+    vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
+        group = group,
+        callback = function(args) bufferQueue(args.buf) end,
+    })
 end
 
 return M

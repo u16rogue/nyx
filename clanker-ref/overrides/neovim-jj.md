@@ -37,11 +37,12 @@
 
 ## `:jj who`
 
-`overrides/neovim/lua/jj/who.lua`. Toggles who wrote each line on the current buffer, every line, like the `jj who` alias. It also owns the annotate template and the marks, `show.lua` draws its who through `linesRead` and `marksSet` with the review's commit ids as the filter.
+`overrides/neovim/lua/jj/who.lua`. Toggles who wrote each line, every line, like the `jj who` alias. One global toggle for every file buffer: the loaded ones when turned on, later ones on `BufReadPost` (argument list buffers aren't loaded until visited, so they only get marks then). It also owns the annotate template and the marks, `show.lua` draws its who through `linesRead` and `marksSet` with the review's commit ids as the filter.
 
-- It annotates `@` from the disk, so an unsaved buffer is an error, same as squash. While on it reloads on `BufWritePost`. Between saves the marks are extmarks and just move with the text, new lines have none.
+- It annotates `@` from the disk, so an unsaved buffer is skipped until its next write (the current one says so). While on, every file reloads on `BufWritePost`. Between saves the marks are extmarks and just move with the text, new lines have none.
+- The buffers are annotated one at a time (`queue` in `who.lua`), each annotate snapshots and parallel snapshots only queue on the lock. Only the buffer current at the toggle reports a failure, files outside a repo are skipped quietly.
 - The rows are tinted (`line_hl_group`), the name's colour faded into the background, because a right aligned name alone is hard to tie to its line. The colour is who, the two strengths only separate neighbouring runs. Keep the clanker strengths clearly above the others: with them close, a weak yellow and a strong neutral row look the same. The review passes no `rows`, its lines already carry the diff backgrounds.
-- The state is per buffer and module local (`shown`), not a buffer variable, so it doesn't end up in a session file.
+- The state is module local (`state`), not a variable, so it doesn't end up in a session file.
 
 ## Testing
 
