@@ -1,5 +1,6 @@
 -- `:jj show [revsets...]`: a read only, side by side review of what changes did, like `jj show`.
--- It lives in its own tab on top of the session and takes everything it made with it when closed.
+-- It is a buffer like any other in the buffer line. The window showing it is split into the file
+-- panel, the after side and the before side, and is one window again once something else is shown.
 -- The before and after trees are written out by jj itself (`jj diff --tool`), so what is compared
 -- is exactly what `jj show` compares, merges and renames included.
 
@@ -29,6 +30,7 @@ end
 -- one record per commit, \x1e ends a commit, \x1f a field, \x1c a file and \x1d a file's field
 local commit_template = table.concat({
     'change_id.shortest(8)', 'commit_id', 'author.name()', 'author.timestamp().format("%Y-%m-%d %H:%M")', 'description',
+    'parents.map(|p| p.change_id().shortest(8)).join(" + ")', -- what the before side is, a merge's parents merged
     'diff.files().map(|f| f.status() ++ "\\x1d" ++ f.source().path() ++ "\\x1d" ++ f.target().path()).join("\\x1c")',
 }, ' ++ "\\x1f" ++ ') .. ' ++ "\\x1e"'
 
@@ -48,13 +50,14 @@ local function commitsParse(out)
     local commits = {}
     for _, record in ipairs(vim.split(out, '\30', { plain = true, trimempty = true })) do
         local fields = vim.split(record, '\31', { plain = true })
-        if #fields == 6 then
+        if #fields == 7 then
             local commit = {
                 change = fields[1], id = fields[2], rev = fields[2], head = fields[2], ids = { [fields[2]] = true }, author = fields[3], time = fields[4],
                 description = vim.split(vim.trim(fields[5]), '\n', { plain = true }),
+                parents = fields[6],
                 files = {},
             }
-            filesParse(fields[6], commit)
+            filesParse(fields[7], commit)
             table.insert(commits, commit)
         end
     end
@@ -66,10 +69,20 @@ local function allRead(root, commits, on_done)
     if #commits < 2 then return on_done() end
     local all = { all = true, change = 'all', head = commits[1].id, ids = {}, files = {} }
     local ids = {}
+    local changes = {}
     for _, commit in ipairs(commits) do
         table.insert(ids, commit.id)
         all.ids[commit.id] = true
+        changes[commit.change] = true
     end
+    -- the stack starts on the parents that are outside of it
+    local parents = {}
+    for _, commit in ipairs(commits) do
+        for _, parent in ipairs(vim.split(commit.parents, ' + ', { plain = true, trimempty = true })) do
+            if not changes[parent] and not vim.list_contains(parents, parent) then table.insert(parents, parent) end
+        end
+    end
+    all.parents = table.concat(parents, ' + ')
     all.rev = table.concat(ids, '|')
     jj.run({ 'diff', '--ignore-working-copy', '-r', all.rev, '-T', file_template }, root, function(res)
         if res.code ~= 0 then return on_done() end
@@ -101,7 +114,7 @@ local function treesWrite(root, dir, commits, on_done)
     if #commits == 0 then on_done() else pump() end
 end
 
--- [[ The review tab ]]
+-- [[ The review ]]
 
 local function sideCreate(file, name, path)
     local buf = vim.api.nvim_create_buf(false, true)
@@ -136,9 +149,9 @@ local function whoApply(st, index)
     local sides = st.sides[index]
     if not sides then return end
     if who_on and st.who[index] then
-        who.marksSet(sides[2], st.who[index], st.entries[index].commit.ids)
+        who.marksSet(sides.after, st.who[index], st.entries[index].commit.ids)
     else
-        who.marksClear(sides[2])
+        who.marksClear(sides.after)
     end
 end
 
@@ -163,20 +176,24 @@ end
 
 local entryShow, entryStep, fileOpen
 
-local function bufferMap(buf)
+-- `owned`: a diff pane, the buffer keys in init.lua act on the file panel from it
+local function bufferMap(st, buf, owned)
+    st.bufs[buf] = true
+    if owned then vim.b[buf].buffer_owner = st.list_buf end
     local function map(lhs, rhs, desc)
         vim.keymap.set('n', lhs, rhs, { buffer = buf, silent = true, nowait = true, desc = desc })
     end
     map('q',  M.close,                     'Close the review')
     map(']f', function() entryStep(1) end,  'Next changed file')
     map('[f', function() entryStep(-1) end, 'Previous changed file')
-    map('gf', function() fileOpen() end,    'Open the file in the session')
+    map('gf', function() fileOpen() end,    'Open the file in place of the review')
     map('gw', whoToggle,                    'Toggle who wrote the lines')
 end
 
-entryShow = function(index)
+-- `again` redraws the entry that is already the current one, after the panes were made anew
+entryShow = function(index, again)
     local st = state
-    if not st or index == st.current or not st.entries[index] then return end
+    if not st or not st.expanded or not st.entries[index] or (index == st.current and not again) then return end
     local entry = st.entries[index]
     st.current = index
 
@@ -185,17 +202,17 @@ entryShow = function(index)
         local before = entry.status ~= 'added' and entry.commit.dir .. '/left/' .. entry.source
         local after  = entry.status ~= 'removed' and entry.commit.dir .. '/right/' .. entry.target
         local after_buf, after_text = sideCreate(after, ('jj://%s/%s'):format(entry.commit.change, entry.target), entry.target)
-        sides = { sideCreate(before, ('jj://%s-/%s'):format(entry.commit.change, entry.source), entry.source), after_buf }
+        sides = { after = after_buf, before = sideCreate(before, ('jj://%s-/%s'):format(entry.commit.change, entry.source), entry.source) }
         st.sides[index] = sides
-        for _, buf in ipairs(sides) do bufferMap(buf) end
+        for _, buf in pairs(sides) do bufferMap(st, buf, true) end
         if after_text then whoLoad(st, index) end
     end
 
     local bars = {
-        (entry.status == 'added' and '(not there)' or entry.source) .. '  ·  before',
-        (entry.status == 'removed' and '(removed)' or entry.target) .. '  ·  ' .. entry.commit.change,
+        after  = (entry.status == 'removed' and '(removed)' or entry.target) .. '  ·  ' .. entry.commit.change,
+        before = (entry.status == 'added' and '(not there)' or entry.source) .. '  ·  before: ' .. entry.commit.parents,
     }
-    for side, win in ipairs({ st.left_win, st.right_win }) do
+    for side, win in pairs({ after = st.after_win, before = st.before_win }) do
         vim.api.nvim_win_call(win, function() vim.cmd('diffoff') end)
         vim.api.nvim_win_set_buf(win, sides[side])
         vim.api.nvim_win_call(win, function() vim.cmd('diffthis') end)
@@ -205,7 +222,7 @@ entryShow = function(index)
         optSet(win, 'winbar', winbarText(bars[side]))
     end
     -- start on the first change instead of the top of the file
-    vim.api.nvim_win_call(entry.status == 'removed' and st.left_win or st.right_win, function()
+    vim.api.nvim_win_call(entry.status == 'removed' and st.before_win or st.after_win, function()
         vim.cmd('normal! gg')
         if vim.fn.diff_hlID(1, 1) == 0 and vim.fn.diff_filler(1) == 0 then vim.cmd('silent! normal! ]c') end
         vim.cmd('silent! normal! zz')
@@ -228,17 +245,18 @@ entryStep = function(step)
     entryShow(index)
 end
 
+-- the file takes the review's place, the review stays in the buffer line to come back to
 fileOpen = function()
     local st = state
-    local entry = st and st.entries[st.current]
+    local entry = st and st.expanded and st.entries[st.current]
     if not entry then return end
     local path = st.root .. '/' .. entry.target
     if entry.status == 'removed' or vim.fn.filereadable(path) == 0 then
         vim.notify('jj: ' .. entry.target .. ' is not in the working copy')
         return
     end
-    local line = vim.api.nvim_win_get_cursor(st.right_win)[1]
-    M.close()
+    local line = vim.api.nvim_win_get_cursor(st.after_win)[1]
+    vim.api.nvim_set_current_win(st.list_win)
     vim.cmd.edit(vim.fn.fnameescape(path))
     pcall(vim.api.nvim_win_set_cursor, 0, { line, 0 })
 end
@@ -288,73 +306,134 @@ local function listRender(st)
     return math.min(math.max(width + 3, list_width.min), list_width.max)
 end
 
-local function reviewOpen(root, dir, commits, groups)
-    local st = {
-        root = root, dir = dir, commits = commits, groups = groups,
-        entries = {}, line_entries = {}, sides = {}, who = {},
-        mark_ns = vim.api.nvim_create_namespace('jj_review_current'),
-        origin_tab = vim.api.nvim_get_current_tabpage(),
-        showtabline = vim.o.showtabline,
-        list_buf = vim.api.nvim_create_buf(false, true),
-    }
-    state = st
-    vim.bo[st.list_buf].filetype = 'jjreview'
-    pcall(vim.api.nvim_buf_set_name, st.list_buf, 'jj://show')
-    local width = listRender(st)
-    bufferMap(st.list_buf)
-    vim.keymap.set('n', '<CR>', function()
-        if state and state.current then vim.api.nvim_set_current_win(state.right_win) end
-    end, { buffer = st.list_buf, silent = true, desc = 'Go to the diff' })
+-- [[ The layout ]]
+-- The review is the file panel's buffer. A window showing it is split into the three panes,
+-- and they fold back into one window as soon as something else is shown in any of them.
 
-    vim.cmd('tab sbuffer ' .. st.list_buf)
-    st.tab = vim.api.nvim_get_current_tabpage()
-    st.list_win = vim.api.nvim_get_current_win()
-    st.blank_buf = vim.api.nvim_create_buf(false, true)
-    vim.bo[st.blank_buf].modifiable = false
-    bufferMap(st.blank_buf)
-    vim.cmd('rightbelow vertical sbuffer ' .. st.blank_buf)
-    st.left_win = vim.api.nvim_get_current_win()
-    vim.cmd('rightbelow vertical sbuffer ' .. st.blank_buf)
-    st.right_win = vim.api.nvim_get_current_win()
+-- `win` already shows the file panel, the two diff panes are split off its right
+local function layoutExpand(st, win)
+    local total = vim.api.nvim_win_get_width(win)
+    st.list_win   = win
+    st.after_win  = vim.api.nvim_open_win(st.blank_buf, false, { split = 'right', win = win })
+    st.before_win = vim.api.nvim_open_win(st.blank_buf, false, { split = 'right', win = st.after_win })
+    st.expanded   = true
 
     for name, value in pairs({
         number = false, relativenumber = false, signcolumn = 'yes:1', wrap = false, list = false,
         cursorline = true, cursorlineopt = 'line', winfixwidth = true, foldcolumn = '0',
-        winbar = winbarText(('%d change%s'):format(#commits, #commits == 1 and '' or 's')),
-    }) do optSet(st.list_win, name, value) end
-    vim.api.nvim_win_set_width(st.list_win, width)
-    vim.cmd('wincmd =')
-    vim.api.nvim_set_current_win(st.list_win)
-    -- the session's buffers have no business in here
-    vim.o.showtabline = 0
+        winbar = winbarText(('%d change%s'):format(#st.commits, #st.commits == 1 and '' or 's')),
+    }) do optSet(win, name, value) end
+    -- only the window that was split is divided, the rest of the layout keeps its sizes
+    local list = math.min(st.list_width, math.floor(total / 3))
+    vim.api.nvim_win_set_width(st.before_win, math.floor((total - list - 2) / 2))
+    vim.api.nvim_win_set_width(win, list)
+
+    if #st.entries > 0 then entryShow(st.current or 1, true) end
+end
+
+-- `keep` is the pane that goes on as an ordinary window, the others are closed
+local function layoutCollapse(st, keep)
+    st.expanded = false
+    local wins = { st.before_win, st.after_win, st.list_win }
+    if keep and vim.list_contains(wins, vim.api.nvim_get_current_win()) then vim.api.nvim_set_current_win(keep) end
+    for _, win in ipairs(wins) do
+        if win ~= keep and vim.api.nvim_win_is_valid(win) then pcall(vim.api.nvim_win_close, win, true) end
+    end
+    if keep and vim.api.nvim_win_is_valid(keep) then
+        vim.api.nvim_win_call(keep, function() vim.cmd('diffoff') end)
+        optSet(keep, 'winbar', '')
+        optSet(keep, 'winfixwidth', false)
+    end
+end
+
+-- the pane showing something that isn't the review's, nil when there is none
+local function paneForeign(st)
+    for _, win in ipairs({ st.list_win, st.after_win, st.before_win }) do
+        if vim.api.nvim_win_is_valid(win) and not st.bufs[vim.api.nvim_win_get_buf(win)] then return win end
+    end
+end
+
+local function layoutSync(st)
+    if state ~= st then return end
+    if st.expanded then
+        local foreign = paneForeign(st)
+        local moved = vim.api.nvim_win_is_valid(st.list_win) and vim.api.nvim_win_get_buf(st.list_win) ~= st.list_buf
+        if foreign or moved then layoutCollapse(st, foreign) end
+    end
+    if not st.expanded then
+        local win = vim.fn.bufwinid(st.list_buf)
+        if win ~= -1 then layoutExpand(st, win) end
+    end
+end
+
+-- a window that holds a file, the file tree and its like are not split
+local function winPick()
+    local current = vim.api.nvim_get_current_win()
+    if vim.bo[vim.api.nvim_win_get_buf(current)].buftype == '' then return current end
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.bo[vim.api.nvim_win_get_buf(win)].buftype == '' and vim.api.nvim_win_get_config(win).relative == '' then return win end
+    end
+    return current
+end
+
+local function reviewOpen(root, dir, commits, groups)
+    local win = winPick()
+    local st = {
+        root = root, dir = dir, commits = commits, groups = groups,
+        entries = {}, line_entries = {}, sides = {}, who = {}, bufs = {}, expanded = false,
+        mark_ns = vim.api.nvim_create_namespace('jj_review_current'),
+        origin_buf = vim.api.nvim_win_get_buf(win),
+        list_buf  = vim.api.nvim_create_buf(true, true), -- listed, it is the review in the buffer line
+        blank_buf = vim.api.nvim_create_buf(false, true),
+    }
+    state = st
+    vim.bo[st.list_buf].filetype = 'jjreview'
+    pcall(vim.api.nvim_buf_set_name, st.list_buf, 'jj://show')
+    st.list_width = listRender(st)
+    vim.bo[st.blank_buf].modifiable = false
+    bufferMap(st, st.list_buf)
+    bufferMap(st, st.blank_buf, true)
+    vim.keymap.set('n', '<CR>', function()
+        if state ~= st or not st.expanded or not st.line_entries[vim.api.nvim_win_get_cursor(0)[1]] then return end
+        fileOpen()
+    end, { buffer = st.list_buf, silent = true, desc = 'Open the file under the cursor' })
 
     vim.api.nvim_create_autocmd('CursorMoved', {
         group = group, buffer = st.list_buf,
         callback = function()
-            if state ~= st then return end
+            if state ~= st or not st.expanded or vim.api.nvim_get_current_win() ~= st.list_win then return end
             local index = st.line_entries[vim.api.nvim_win_get_cursor(st.list_win)[1]]
             if index then entryShow(index) end
         end,
     })
-    vim.api.nvim_create_autocmd('TabEnter', {
+    -- any buffer landing in a window can be the review showing up or something taking a pane
+    vim.api.nvim_create_autocmd('BufWinEnter', {
         group = group,
-        callback = function()
-            if state ~= st then return end
-            vim.o.showtabline = vim.api.nvim_get_current_tabpage() == st.tab and 0 or st.showtabline
-        end,
+        callback = function() vim.schedule(function() layoutSync(st) end) end,
     })
-    -- the three windows are one thing, closing any of them closes the review
+    -- the three panes are one thing, closing any of them closes the review
     vim.api.nvim_create_autocmd('WinClosed', {
         group = group,
         callback = function(args)
-            local win = tonumber(args.match)
-            if state == st and (win == st.list_win or win == st.left_win or win == st.right_win) then
+            local closed = tonumber(args.match)
+            if state == st and st.expanded and (closed == st.list_win or closed == st.after_win or closed == st.before_win) then
+                vim.schedule(function() if state == st then M.close() end end)
+            end
+        end,
+    })
+    -- and so does deleting any of its buffers
+    vim.api.nvim_create_autocmd('BufUnload', {
+        group = group,
+        callback = function(args)
+            if state == st and st.bufs[args.buf] then
                 vim.schedule(function() if state == st then M.close() end end)
             end
         end,
     })
 
-    if #st.entries > 0 then entryShow(1) end
+    vim.api.nvim_win_set_buf(win, st.list_buf)
+    vim.api.nvim_set_current_win(win)
+    layoutSync(st)
 end
 
 -- [[ Entry points ]]
@@ -365,15 +444,22 @@ function M.close()
     if not st then return end
     state = nil
     vim.api.nvim_clear_autocmds({ group = group })
-    vim.o.showtabline = st.showtabline
-    if vim.api.nvim_tabpage_is_valid(st.tab) then
-        if #vim.api.nvim_list_tabpages() == 1 then vim.cmd('tabnew') end
-        pcall(vim.cmd.tabclose, vim.api.nvim_tabpage_get_number(st.tab))
+    if st.expanded then
+        local keep = paneForeign(st)
+        if not keep then
+            -- the panes go back to being the one window they were split from
+            for _, win in ipairs({ st.list_win, st.after_win, st.before_win }) do
+                if not keep and vim.api.nvim_win_is_valid(win) then keep = win end
+            end
+            local buf = vim.api.nvim_buf_is_valid(st.origin_buf) and st.origin_buf or nil
+            for _, other in ipairs(vim.api.nvim_list_bufs()) do
+                if not buf and vim.bo[other].buflisted and not st.bufs[other] then buf = other end
+            end
+            if keep then vim.api.nvim_win_set_buf(keep, buf or vim.api.nvim_create_buf(true, false)) end
+        end
+        layoutCollapse(st, keep)
     end
-    if vim.api.nvim_tabpage_is_valid(st.origin_tab) then vim.api.nvim_set_current_tabpage(st.origin_tab) end
-    local bufs = { st.list_buf, st.blank_buf }
-    for _, sides in pairs(st.sides) do vim.list_extend(bufs, sides) end
-    for _, buf in ipairs(bufs) do
+    for buf in pairs(st.bufs) do
         if vim.api.nvim_buf_is_valid(buf) then pcall(vim.api.nvim_buf_delete, buf, { force = true }) end
     end
     vim.fs.rm(st.dir, { recursive = true, force = true })
