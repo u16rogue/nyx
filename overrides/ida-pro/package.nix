@@ -42,6 +42,8 @@
             rev = "09b3a248ff1e67d913be6686d7e69fa1677c0442";
             hash = "sha256-+CfanjqouAYZATEkkH0k9w2sY+uqhCRDqZBmPCItU3Y=";
         };
+        # the default desktop as saved by Windows/Save desktop to the registry (the $DIS$Default value of the Desktops key)
+        desktop_default = writeText "ida-desktop-default.json" ''{"layout":{"main":{"type":"vsplit","children":[{"type":"hsplit","children":[{"type":"vsplit","children":["Functions","Graph overview"],"partitions":[79,21]},{"index":0,"type":"tabs","children":[{"type":"hsplit","children":["IDA View-A","Pseudocode-A"],"partitions":[50,50]},"Local Types","Imports","Exports"]}],"partitions":[12,88]},{"type":"hsplit","children":["Output","Hex View-1"],"partitions":[50,50]}],"partitions":[80,20],"area_geom":{"frame_geometry":[0,0,1058,1919],"normal_geometry":[0,0,1058,1919],"geometry":[0,0,1058,1919],"screen_number":0,"maximized":true,"fullscreen":false,"screen_width":1440}}},"widgets_config":{"Functions":{"func_sync":"off"},"IDA View-A":{"left_margin_width":75,"right_margin_width":288},"Pseudocode-A":{"ea":6443099040,"left_margin_width":100,"right_margin_width":288},"Local Types":{"partitions":[19,81],"dynamic_selection":false,"c-syntax":true},"Exports":{"tree_mode":"no_tree"},"Hex View-1":{"bytes_per_token":1,"tokens_per_line":16,"text_encoding":0,"show_text":true,"data_kind":1,"int_format":0}},"focus":"Functions","window_state":"789C9554DB4EC240103D05137DF6A169086988E1D1F809260A5EE32DA2F2E20B209446EC9A021ADEF808FD055FFC0F7F4A483D3B40355D129726D3DD66CF9C9939335B00090067AA5FB41CB03EE6BA33D15FCE375F9BB840032F0811701D4021D6679823BF9024C96C9FFFE4F7DADC36B44D7E6951A0B938244F0F6DDC904771B74FCE195F223CE9E3E214433CE1D984EE66A005D4C8C843B4D035E16F06F3319378C826812549F8D843C4C31E46E8D3A96FB03BF58C8B873B02DB78CD8297F19770C483068BECA66EFF3A793893540676116AD2B988D011E3B46D9CBC55C0DBA8F04011DAC7355D3AB49816B11B5604BEB42F60AFB59355552E0ED8C09060A31FEF1968199752899639A2D3A2320BE56EC9AFA73594D5AA9612077C28A56B17C59D85D3161BAAE8A2E76C05E17D0AAFA8DA0ABA79A812DC648A81A15CEEDE50AE4A68904699E96711A5CCA3586EE4236B511462497A8C98FFC8381651975F8CBEC656121409D18D6D498CC04680739985C066025C0A10729E3B3697E08A8DAB10D2908B70C2743AFA5729DD895382E6A2F4E95F821F92751315","closed_docks":{"[PyClassInformer]":{"options":64,"anchor":"IDA View-A"}},"synced":[["view:IDA View-A","view:Hex View-1","view:Pseudocode-A"]],"history_groups":{"Shared group 1":[".*IDA View-.*",".*Pseudocode-.*",".*Types Layout",".*Stack of.*",".*Hex View-.*"]},"inf":{"flat_dto":{"indent":16,"opcode_bytes":0,"show_line_prefix":true,"limiter":3,"xrefnum":2,"cmt_indent":40,"margin":70},"graph_dto":{"indent":0,"opcode_bytes":16,"show_line_prefix":false,"limiter":0,"xrefnum":0,"cmt_indent":24,"margin":40},"show_stack":false,"show_graph_overview":true}}'';
         # both live in the per user registry (~/.idapro/ida.reg), IDA has no cfg or env override for them
         reg_setup = writeText "ida-reg-setup.py" /*python*/ ''
             import ctypes, sys
@@ -58,6 +60,9 @@
             # the quick start dialog's "Display at startup" checkbox
             if not ida.reg_exists(b"DisplayWelcome", None):
                 ida.reg_int_op(b"DisplayWelcome", True, 0, None)
+            # the desktop IDA applies to a new database
+            if not ida.reg_exists(b"$DIS$Default", b"Desktops"):
+                ida.reg_str_set(b"$DIS$Default", b"Desktops", open("${desktop_default}", "rb").read())
         '';
     in stdenv.mkDerivation {
         pname = "ida-pro-unwrapped";
@@ -115,6 +120,8 @@
             # pulls in gtk3 for nothing, the sandbox sets no platform theme
             rm "$ida_dir/plugins/platformthemes/libqgtk3.so"
             substituteInPlace "$ida_dir/cfg/idagui.cfg" --replace-fail "SHOW_BANNER = YES" "SHOW_BANNER = NO"
+            # "Number of opcode bytes (graph)", only applies to databases created from now on
+            substituteInPlace "$ida_dir/cfg/ida.cfg" --replace-fail "GRAPH_OPCODE_BYTES          = 0         // don't display instruction/data bytes" "GRAPH_OPCODE_BYTES          = 16"
             # IDA 9 loads a plugins/ folder carrying an ida-plugin.json. The store copy is read only, so the bytecode is
             # compiled here, hash checked because the store resets the mtimes a timestamp pyc relies on
             cp -r ${diaphora} "$ida_dir/plugins/diaphora"

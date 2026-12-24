@@ -25,6 +25,9 @@
 ## Startup defaults
 
 - `Python3TargetDLL` (what idapyswitch sets) and `ThemeName` only exist in the per user registry `~/.idapro/ida.reg`, there is no cfg or env override. `bin/ida` and `bin/idat` are makeWrapper scripts that run `reg_setup` (ctypes on the exported `reg_str_set(name, subkey, value)` and `reg_exists(name, subkey)` of `libida.so`) before exec. The python path is rewritten on every start because the store path moves with nixpkgs, `ThemeName` and `DisplayWelcome` (the quick start dialog's "Display at startup", an int through `reg_int_op`) are only set when missing. The about banner is `SHOW_BANNER` in `cfg/idagui.cfg`, patched at build time. The python modules IDA ships are `abi3`, nixpkgs' 3.14 works (seen with 9.4.260714). The wrapper's reference to python is what puts it into the sandbox closure.
+- Desktops saved to the registry (Windows/Save desktop, "Registry") are string values of the `Desktops` key named `$DIS$<name>`, one JSON document each. `$DIS$Default` is the one saved with "Default" ticked. `reg_setup` seeds `$DIS$Default` from the JSON embedded in `package.nix` when it is missing, no named desktop (the user saved it as "meow" and didn't want that name shipped). Seeding was only checked at the registry level (same bytes as the user's export), whether a new database picks up `$DIS$Default` was not seen in a GUI. A desktop saved to "Database" is not in the registry.
+- The desktop JSON carries display settings too (`inf.graph_dto.opcode_bytes` and friends), next to `GRAPH_OPCODE_BYTES` in `cfg/ida.cfg` which the build sets to 16. Which one wins for a new database is not known.
+- `ida.reg` layout, enough to pull a value out by hand: value name, NUL, 4 byte little endian length, 1 type byte (1 is a string), then the data with no terminator. To get a user's registry out of the fake home it has to be copied by a host script, the sandbox doesn't see `~/.nyx/app-fake-root`.
 
 ## Bundled plugins
 
