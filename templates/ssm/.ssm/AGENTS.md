@@ -9,12 +9,14 @@
     * Wait for the user to run it, do not guess its result
 
 # Remote machines
-* When asked to diagnose a remote machine you can offer to generate a keypair and serve your public key as a one liner that can be run in a shell. The access must expire in a few minutes or as appropriate to the requested operation (e.g. `expiry-time="YYYYMMDDHHMM"` in `authorized_keys`).
+* When asked about a remote machine you can offer to generate a keypair and serve your public key as a one liner that can be run in a shell. The access must expire in a few minutes or as appropriate to the requested operation (e.g. `expiry-time="YYYYMMDDHHMM"` in `authorized_keys`).
 
 # Code Style
 * Functions and methods are camel case (`treeAppend`) and noun verb (`arrayPush(&array, elem)`), it mirrors `array.push` and simplifies regex lookups.
 * Types are pascal case (`FlatArray`).
 * Variables and members are snake case (`array_of_elems`).
+* Static constants are screaming snake cases, still depends on context so use judgement. (`ARRAY_ELEMS_NMAX`)
+* Keep comments rare. Only write one when the code can't say it itself (a non-obvious reason, a constraint, a trap). Never narrate what the code does, why you changed it, or what it used to be.
 * Always minimize scope by localizing it to where it's used. A scope that doesn't use it should not have it in the first place.
     ```c
     // DO NOT
@@ -70,7 +72,10 @@
 
 # Clanker reference
 * `clanker-ref/` at the project root is your own knowledge base for this project, adapted from https://srcmd.org. It's written by clankers for clankers so a session doesn't spend inference rediscovering what an earlier one already figured out. It is not user documentation, a specification or a changelog.
-* Read `clanker-ref/README.md` before you start exploring, then only the files its index points to for your task. Use what's there instead of deriving it again. If the directory doesn't exist there's nothing to read yet.
+* It's checked in and published with the project. Only write what is true of the project for anyone on any machine: nothing about the user, their preferences, their infrastructure or the environment you run in.
+* `.clanker-ref/` is its untracked, local counterpart for durable knowledge that isn't about the project (the sandbox, the host, remotes, how this user works). Same rules and layout. It's never committed, so it only exists on this machine.
+    * If what you learned is a preference or a rule for how to work, also tell the user so they can decide whether it belongs in this file.
+* Read `clanker-ref/README.md` and `.clanker-ref/README.md` before you start exploring, then only the files their indexes point to for your task. Use what's there instead of deriving it again. If a directory doesn't exist there's nothing to read yet.
 * Write what was expensive to find and a later session would need again:
     * intent and design decisions (why it's shaped this way, what was rejected and why)
     * subtleties and gotchas that aren't visible from the code
@@ -78,13 +83,13 @@
     * how to build, run and test when it isn't obvious
     * dead ends, so they aren't tried again
 * Don't write what a single grep or reading one file answers, restated code, task plans or status, a log of what you did, or secrets. Most tasks add nothing, that's fine.
-* Layout, create it the first time you have something worth keeping:
-    * `README.md`: short technical overview, the important subtleties and a `## File Index` linking every other file, one per line with a brief description, paths relative to `clanker-ref` (`- [build/flake.md](build/flake.md): how the dev shell is assembled`)
+* Layout of each, create it the first time you have something worth keeping:
+    * `README.md`: short technical overview, the important subtleties and a `## File Index` linking every other file, one per line with a brief description, paths relative to its own directory (`- [build/flake.md](build/flake.md): how the dev shell is assembled`)
     * Everything else is one topic per file, grouped into subdirectories once there's enough of them. Use the subproject's name as the directory for things specific to it.
 * Write short, plain, technical sentences. Point at code with paths instead of copying it.
 * It's only worth something if it's right, the code wins when they disagree. Fix or delete an entry in the same task that made it wrong, delete what's stale and keep the index in sync.
-* The user and this file always outrank `clanker-ref`.
-* Tell the user when you added or changed something in it.
+* The user and this file always outrank both.
+* Tell the user when you added or changed something in either.
 
 # Dependencies
 * For a quick dependency or package always use the project's flake nixpkgs instead of ad-hoc sourcing it yourself, the same nixpkgs matters for the cache and for reproducibility.
