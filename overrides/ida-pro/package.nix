@@ -1,21 +1,173 @@
-{ inputs, pkgs, qt5, dejavu_fonts, writeText, fetchurl, ... }: let
+{
+    inputs, pkgs, lib, stdenv, fetchurl, fetchFromGitHub, writeText, dejavu_fonts, python3,
+    autoPatchelfHook, patchelf, nodejs, makeWrapper, makeDesktopItem, copyDesktopItems,
+    libGL, libx11, libxext, libxtst, glib, fontconfig, freetype, zlib, libxkbcommon, dbus, wayland,
+    libxcb, xcb-util-cursor, libxcb-wm, libxcb-image, libxcb-keysyms, libxcb-render-util, ...
+}: let
     mkNixPak = inputs.nixpak.lib.nixpak {
         inherit (pkgs) lib;
         inherit pkgs;
     };
-    ida-pro-installer = fetchurl {
-        url = "https://vaclive.party/software/ida-pro/releases/download/9.4.260714/ida-pro_94_x64linux.run";
-        hash = "eabb64c3c849d3858759558359e9cebcf17e2a91bcc60523533df8b84462aa54";
+
+    ida-pro-unwrapped = let
+        version = "9.4.260714";
+        release_url = "https://vaclive.party/software/ida-pro/releases/download/${version}";
+        keygen = fetchurl {
+            url = "${release_url}/keygen.js";
+            sha256 = "cc570f24effc008a4ebd514cc3c4fbb5db05bbdeb7f420b79fdf4ed08a4611e2";
+        };
+        # binary diffing to port names, types and comments to a new build. Its ML re-ranking (scikit-learn, ~650 MiB)
+        # and cdifflib (not in nixpkgs) are optional and left out, it falls back to difflib and its plain heuristics
+        diaphora = fetchFromGitHub {
+            owner = "joxeankoret";
+            repo = "diaphora";
+            tag = "3.5.0";
+            hash = "sha256-u+vNYztRcR4xc81iHlmoiaGtTdxInnGrP+zt0xUtA3c=";
+        };
+        # unique byte patterns for an address or function (Ctrl-Alt-S, or the disassembly context menu). The python
+        # port, the C++ original only ships Windows DLLs. Its optional SIMD wheel is left out, it runs without it
+        sigmaker = fetchurl {
+            url = "https://github.com/mahmoudimus/ida-sigmaker/releases/download/v1.17.2/sigmaker.py";
+            hash = "sha256-JzzE/4Cou4CPkCQCVItN6QH5lPa+IFVc2F07FJhxIt8=";
+        };
+        # MSVC RTTI class list, vftables, hierarchies (Alt-Shift-L). The python port of Class Informer, the C++ original
+        # only ships Windows DLLs. No releases, pinned to a commit
+        pyclassinformer = fetchFromGitHub {
+            owner = "herosi";
+            repo = "PyClassInformer";
+            rev = "09b3a248ff1e67d913be6686d7e69fa1677c0442";
+            hash = "sha256-+CfanjqouAYZATEkkH0k9w2sY+uqhCRDqZBmPCItU3Y=";
+        };
+        # both live in the per user registry (~/.idapro/ida.reg), IDA has no cfg or env override for them
+        reg_setup = writeText "ida-reg-setup.py" /*python*/ ''
+            import ctypes, sys
+            ida = ctypes.CDLL(sys.argv[1] + "/libida.so")
+            ida.reg_exists.argtypes = [ ctypes.c_char_p, ctypes.c_char_p ]
+            ida.reg_exists.restype = ctypes.c_bool
+            ida.reg_str_set.argtypes = [ ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p ]
+            ida.reg_int_op.argtypes = [ ctypes.c_char_p, ctypes.c_bool, ctypes.c_int, ctypes.c_char_p ]
+            # the store path changes with every python bump, so it's rewritten on every start instead of once
+            ida.reg_str_set(b"Python3TargetDLL", None, b"${python3}/lib/libpython${python3.pythonVersion}.so.1.0")
+            # only defaults, what's picked in the GUI sticks
+            if not ida.reg_exists(b"ThemeName", None):
+                ida.reg_str_set(b"ThemeName", None, b"dark")
+            # the quick start dialog's "Display at startup" checkbox
+            if not ida.reg_exists(b"DisplayWelcome", None):
+                ida.reg_int_op(b"DisplayWelcome", True, 0, None)
+        '';
+    in stdenv.mkDerivation {
+        pname = "ida-pro-unwrapped";
+        inherit version;
+        src = fetchurl {
+            url = "${release_url}/ida-pro_94_x64linux.run";
+            sha256 = "eabb64c3c849d3858759558359e9cebcf17e2a91bcc60523533df8b84462aa54";
+        };
+
+        dontUnpack = true; # the installer is run, not unpacked
+        dontStrip = true; # prebuilt, keep the binaries as shipped
+
+        nativeBuildInputs = [ autoPatchelfHook patchelf nodejs makeWrapper copyDesktopItems ];
+        # IDA bundles its own Qt 6.8 and Qt plugins (qt.conf pins them to the install dir), only the libs below it come from nixpkgs
+        buildInputs = [
+            stdenv.cc.cc.lib
+            libGL
+            libx11
+            libxext
+            libxtst
+            glib
+            fontconfig
+            freetype
+            zlib
+            libxkbcommon
+            dbus
+            wayland
+            libxcb
+            xcb-util-cursor
+            libxcb-wm
+            libxcb-image
+            libxcb-keysyms
+            libxcb-render-util
+        ];
+
+        # wanted by bundled plugins for compositors, kiosk framebuffers and the deprecated wl-shell, IDA doesn't ship the Qt ones either
+        autoPatchelfIgnoreMissingDeps = [
+            "libQt6WaylandCompositor.so.6"
+            "libQt6EglFSDeviceIntegration.so.6"
+            "libQt6WlShellIntegration.so.6"
+            "libdrm.so.2"
+        ];
+
+        installPhase = ''
+            runHook preInstall
+            # BitRock installer, only needs libc. Without a writable HOME it drops its .desktop file there
+            cp $src installer.run
+            chmod u+w,+x installer.run
+            patchelf --set-interpreter "$(cat $NIX_CC/nix-support/dynamic-linker)" installer.run
+            export HOME="$(mktemp -d)"
+
+            ida_dir="$out/opt/ida-pro"
+            ./installer.run --mode unattended --unattendedmodeui none --activate_idalib 0 --prefix "$ida_dir"
+            rm -rf "$ida_dir"/uninstall* "$ida_dir"/Uninstall*
+            # pulls in gtk3 for nothing, the sandbox uses the xdgdesktopportal theme
+            rm "$ida_dir/plugins/platformthemes/libqgtk3.so"
+            substituteInPlace "$ida_dir/cfg/idagui.cfg" --replace-fail "SHOW_BANNER = YES" "SHOW_BANNER = NO"
+            # IDA 9 loads a plugins/ folder carrying an ida-plugin.json. The store copy is read only, so the bytecode is
+            # compiled here, hash checked because the store resets the mtimes a timestamp pyc relies on
+            cp -r ${diaphora} "$ida_dir/plugins/diaphora"
+            chmod -R u+w "$ida_dir/plugins/diaphora"
+            # its own test suite and docs, tester/ also carries sample binaries autoPatchelf would trip on
+            rm -r "$ida_dir/plugins/diaphora/tester" "$ida_dir/plugins/diaphora/doc"
+            # it warns about the left out optional libraries on every start
+            substituteInPlace "$ida_dir/plugins/diaphora/diaphora_config.py" --replace-fail "SHOW_IMPORT_WARNINGS = True" "SHOW_IMPORT_WARNINGS = False"
+            install -Dm644 ${sigmaker} "$ida_dir/plugins/sigmaker.py"
+            # its README's folder name, plugins/pyclassinformer would shadow the pyclassinformer package inside it
+            install -d "$ida_dir/plugins/pci_plugin"
+            cp -r ${pyclassinformer}/{ida-plugin.json,pyclassinformer_plugin.py,pyclassinformer} "$ida_dir/plugins/pci_plugin"
+            chmod -R u+w "$ida_dir/plugins/pci_plugin"
+            ${python3.interpreter} -m compileall -q --invalidation-mode unchecked-hash \
+                "$ida_dir/plugins/diaphora" "$ida_dir/plugins/sigmaker.py" "$ida_dir/plugins/pci_plugin"
+
+            # keygen exits 0 even when its pattern isn't found, fail loudly when a new version stops matching
+            keygen_log="$(cd "$ida_dir" && node ${keygen})"
+            echo "$keygen_log"
+            grep -q "Patched libida.so" <<< "$keygen_log" || { echo "keygen did not patch libida.so"; exit 1; }
+            [ -f "$ida_dir/idapro.hexlic" ] || { echo "keygen did not write idapro.hexlic"; exit 1; }
+
+            mkdir -p "$out/bin"
+            for prog in ida idat; do
+                makeWrapper "$ida_dir/$prog" "$out/bin/$prog" --run "${python3.interpreter} -I ${reg_setup} $ida_dir"
+            done
+            for prog in idapyswitch hv; do
+                ln -s "$ida_dir/$prog" "$out/bin/$prog"
+            done
+            install -Dm644 "$ida_dir/appico.png" "$out/share/icons/hicolor/128x128/apps/ida-pro.png"
+            runHook postInstall
+        '';
+
+        # named after the flatpak appId so nixpak keeps it as is. No %f or MimeType, a host path isn't visible in the sandbox
+        desktopItems = [ (makeDesktopItem {
+            name = "com.hex_rays.ida";
+            desktopName = "IDA Pro";
+            comment = "The Interactive Disassembler";
+            exec = "ida";
+            icon = "ida-pro";
+            categories = [ "Development" ];
+        }) ];
+
+        meta = {
+            description = "Hex-Rays IDA Pro";
+            homepage = "https://hex-rays.com/ida-pro/";
+            license = lib.licenses.unfree;
+            sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
+            platforms = [ "x86_64-linux" ];
+            mainProgram = "ida";
+        };
     };
 in (mkNixPak {
     config = { sloth, ... }: {
-        app = {
-            package = inputs.wrappers.lib.wrapPackage {
-                inherit pkgs;
-                package = null;
-            };
-            binPath = "";
-        };
+        # not through wrapPackage: its lndir output makes every file a symlink and nixpak's symlink rewrite
+        # (launch.nix envOverrides) breaks on the unquoted paths of docs/gitbook/assets, which contain spaces
+        app.package = ida-pro-unwrapped;
 
         flatpak.appId = "com.hex_rays.ida";
         timeZone.enable = true;
@@ -30,7 +182,6 @@ in (mkNixPak {
             clearEnv = true;
             newSession = true;
             dieWithParent = true;
-            extraStorePaths = [ qt5.qtwayland.bin ];
             sockets.wayland = true;
 
             bind.rw = [
@@ -46,7 +197,6 @@ in (mkNixPak {
                 WAYLAND_DISPLAY = sloth.envOr "WAYLAND_DISPLAY" "wayland-0";
                 QT_QPA_PLATFORM = "wayland";
                 QT_QPA_PLATFORMTHEME = "xdgdesktopportal";
-                QT_PLUGIN_PATH  = "${qt5.qtwayland.bin}/lib/qt-${qt5.qtbase.version}/plugins:${qt5.qtbase.bin}/lib/qt-${qt5.qtbase.version}/plugins";
                 TMPDIR = "/tmp";
             };
         };

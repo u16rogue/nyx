@@ -1,6 +1,6 @@
 # Nixpak sandboxed overrides
 
-Applies to the overrides that wrap a package in nixpak, the ones with `sloth` in their `package.nix` (firefox, keepassxc, monero-gui, moonlight-stream, obs-studio, remmina, steamguard-cli, vesktop).
+Applies to the overrides that wrap a package in nixpak, the ones with `sloth` in their `package.nix` (firefox, ida-pro, keepassxc, monero-gui, moonlight-stream, obs-studio, remmina, steamguard-cli, vesktop).
 
 ## Shared conventions
 
@@ -8,6 +8,7 @@ Applies to the overrides that wrap a package in nixpak, the ones with `sloth` in
 - In obs-studio and moonlight-stream the sandbox `/tmp` is `$XDG_RUNTIME_DIR/nyx/<package>`, RAM-backed and shared between instances of the app.
 - `clearEnv = true`: only the variables listed in `env` reach the app.
 - `bindEntireStore` is true in every GPU app (see GPU) and false in the rest (keepassxc, steamguard-cli).
+- nixpak's build rewrites every symlink of `app.package` with unquoted paths. A package whose symlinked files have spaces in their names fails the build with `find: write error`, which hits any `wrapPackage` output (all lndir symlinks). See [ida-pro.md](ida-pro.md).
 - nixpak binds are all the `-try` variants. A missing device or a path that isn't mounted yet is skipped silently, the app just doesn't see it.
 
 ## GPU

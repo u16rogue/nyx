@@ -49,3 +49,11 @@ Point `plugins` at the working tree and drive a real tui in tmux, the plugin is 
 - `limits[]` is the part to render: `kind` (`session`, `weekly_all`, `weekly_scoped`), `group`, `percent`, `severity`, `resets_at`, `scope.model.display_name`. The per model limit (Fable) only exists there, its legacy key `seven_day_overage_included` is null in the body. Most other keys are codenamed experiments and null.
 - The plugin never refreshes the token itself, that would race claude's refresh token rotation. On an expired token it runs `claude auth status` and reads the file again. Whether that command renews the token wasn't verified, there was no expired token to test with.
 - Not verified against real data: the `extra_usage` row (it was disabled on the account) and the `severity` values other than `normal`.
+
+## Claude Agent model list
+
+- The list is not opencode's. The provider asks the `claude` of `OPENCODE_CLAUDE_PATH` (the SDK `initialize` response, `models[]` with `value`, `displayName`, `resolvedModel`) and stores the answer in the `kv` table of `~/.local/share/opencode/opencode.db`, key `plugin:<utf16 hex of opencode.provider.claude-agent>:models`. It is rewritten whenever the answer differs, editing it by hand is pointless.
+- Which version an alias (`opus`, `sonnet`) resolves to is decided by the claude-code version, not by the home. A newer model is gated on a minimum claude-code version, `additionalModelOptionsCache` in `~/.claude.json` names it ("Update to 2.1.354+ to use Opus 5.6").
+- The labels differ by home and mean nothing: a fresh home lists four aliases as `Opus`, `Fable`, a home with `~/.claude/cache/model-catalog/*-cc.json` lists the versioned names (`Opus 5.5`) plus the older models. Both resolve to the same models.
+- To see what a given claude answers without spending inference: `printf '%s\n' '{"type":"control_request","request_id":"p","request":{"subtype":"initialize"}}' | claude -p --input-format stream-json --output-format stream-json --verbose`. For a clean home use a temporary `CLAUDE_CONFIG_DIR` holding a copy of `.credentials.json`, only while the token is far from `expiresAt`, otherwise the copy refreshes and rotates the real one away.
+- A newer claude-code can be tried without a rebuild: build it and start opencode with `OPENCODE_CLAUDE_PATH=<out>/bin/claude`.

@@ -52,9 +52,21 @@ For projects, not for nyx itself (that is ragenix in `nixos/`). The secrets are 
 
 ## Session bus
 
+- Why a bus at all: opencode's terminal notification (OSC 9) comes out of Zellij inside tmux stripped, a bare "session done" with no details and no actions. Getting the rich one through the terminal needed a dangerous tmux/Ghostty option that hands sandbox escapes to the host terminal, a sandbox escape route, so the user rejected it. The filtered bus keeps notifications rich. Same stance for any other escape passthrough.
 - Each sandbox gets its own `xdg-dbus-proxy` at `/run/nyx-sbx-bus`. The `bus_rules` array only allows showing a notification on `org.freedesktop.Notifications`.
 - Only set up when the host `DBUS_SESSION_BUS_ADDRESS` starts with `unix:` and `XDG_RUNTIME_DIR` is a directory. If the proxy doesn't signal within 5 seconds the sandbox continues without a bus.
 - The proxy's lifetime is tied to an fd the sandbox inherits, it exits with the last sandboxed process.
+
+## Terminal images
+
+The decisions and the options going forward are in [../workspace.md](../workspace.md). These are the facts underneath.
+
+- The layering is intended: host tmux manages contexts (one pane per sandbox), the sandbox has a single entry shell and the dev hook's Zellij is the session inside it (`zellij.kdl` tabs for editor, shell, agent). Every ssm project ships the same layout. Don't propose dropping either layer.
+- Host tmux happens to parse and redraw sandbox output, but the user doesn't want it to be the security boundary: the sandbox is also run straight from Ghostty. Anything that has to hold must hold without tmux, so in sbx-shell or Ghostty's own config. `allow-passthrough` is rejected anyway, it forwards raw sandbox sequences to Ghostty. The inner Zellij is no filter, anything in the sandbox can write to the outer tty (`/proc/1/fd/1`).
+- Sandbox clipboard writes (OSC 52, `set-clipboard on` in `overrides/tmux/tmux.conf`) are accepted on purpose, the user yanks code out of the sandbox. Don't propose turning them off.
+- So kitty graphics don't get out. Zellij (0.45+) draws them only if its attached terminal answers its startup probe, and tmux doesn't (`TERM=tmux-256color` on the sandbox's pid 1). Ghostty itself draws them fine. Sixel is no way around it, Ghostty has none.
+- Zellij 0.46.1 refuses Unicode placeholders (`U=1`) and shared memory (`t=s`), direct, file and temp file transmissions work. yazi under Zellij uses direct placement (`KgpOld`).
+- Your own tool shell has no tty. To test, write the sequences into a pane's `/dev/pts/N` (find it via `/proc/*/fd/1`) with `q=2` so no reply lands in that pane's input. Zellij's log is under `$TMPDIR/zellij-<uid>/zellij-log/`, it says nothing about graphics.
 
 ## Hazards
 

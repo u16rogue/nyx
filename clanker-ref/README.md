@@ -14,14 +14,16 @@ nyx is a NixOS flake: host and user configurations (`nixos/`), wrapped packages 
 - `ssm_dir` must come from the resolved script, not its resolved directory. A symlink to the script otherwise makes the symlink's directory the template. `update` must only ever replace `$PWD/.ssm`, anything else is the checkout's template.
 - `ssm` runs on the host, not in the sandbox. Its run script has `host_steps` and `sandbox_steps` (`templates/ssm/.ssm/ssm`, `run.sh.mo`). Only the critical parts go into the sandbox: project inits and anything else that runs other programs or scripts while obtaining a project. Things that need host access (tokens, signing keys, the LAN) can be real host steps.
 - Host keys (`nyx.nixos.hosts.<host>.keys`) are `pub` plus the age encrypted `prv.age`, nothing else. A private key is checked by deriving its public key (`ssh-keygen -y -P "" -f`) and comparing type and body with `keys.pub`, in `scripts/nyx/nyx`, `nixos/nyxos-install` and `host-apply-keys`. A `prv.sha256` of the key file used to exist and was dropped on purpose: it published something derived from the secret for no gain, and the file hash also covers the comment and the random check bytes, so the same key re-saved stopped matching.
+- Open design thread the user wants brought up again: how the sandbox's terminal reaches the host (images, rich notifications, Rex or WezTerm as session manager, no escapes to Ghostty). Raise [workspace.md](workspace.md) whenever a task touches that area.
 - There is no python in the sandbox. `nix run --inputs-from . nixpkgs#python3` works.
 
 ## File Index
 
+- [workspace.md](workspace.md): open design thread on the sandbox's terminal boundary, what is wanted and settled, the options (Rex, WezTerm mux, host Zellij, relay) and what is still to verify
 - [jj-config.md](jj-config.md): where a project's jj config lives (`.jj.toml`, `.jj/local.toml`, jj's own repo config in the home), how it is loaded, why not the repo config
 - [nixos/efsp.md](nixos/efsp.md): partial preservation, how it rides on the preservation module, the generation links, partial mounts nested in preserved directories, installer interaction, moving existing content into a partial directory
 - [nixos/mistyriver.md](nixos/mistyriver.md): the G14 laptop, where asusd keeps its settings and why they are preserved, the stray nvidia backlight, brightness keys, how temporary ssh was done
-- [scripts/sbx-shell.md](scripts/sbx-shell.md): the sandbox's terms, mount and cover semantics, what is exposed inside, nix-develop, unwrapping the secrets key and trust, hazards
+- [scripts/sbx-shell.md](scripts/sbx-shell.md): the sandbox's terms, mount and cover semantics, what is exposed inside, nix-develop, unwrapping the secrets key and trust, terminal images through zellij, hazards
 - [scripts/jj-push.md](scripts/jj-push.md): first push of a new project, how the bookmark and its tracking come to exist, rejected alternatives, testing outside a sandbox
 - [scripts/repo-init.md](scripts/repo-init.md): forgejo repo plus github push mirror, why an ssh mirror with a deploy key, forgejo gotchas (ssh in PATH, LTS api), testing against a mock
 - [templates/ssm-subproject-templates.md](templates/ssm-subproject-templates.md): what a subproject template type ships, lockfiles and the devshell, testing one without the tui
@@ -29,9 +31,10 @@ nyx is a NixOS flake: host and user configurations (`nixos/`), wrapped packages 
 - [templates/ssm-secrets.md](templates/ssm-secrets.md): project secrets with SecretSpec, the layout and key naming convention, why sops was dropped, refresh/rotate/rm details, testing without the tui
 - [overrides/hyprland.md](overrides/hyprland.md): host versus user split for desktops, the uwsm launch chain, NYX_HYPR_PATH, config generation, click-through overlays
 - [overrides/transparency.md](overrides/transparency.md): what makes nvim and opencode see-through in ghostty, why a rebuild seemed to have no effect, the rejected per program approach
-- [overrides/opencode.md](overrides/opencode.md): how the wrapper carries the configuration, where agents and tui plugins go, testing one without a rebuild
+- [overrides/opencode.md](overrides/opencode.md): how the wrapper carries the configuration, where agents and tui plugins go, testing one without a rebuild, where the claude agent model list comes from
 - [overrides/neovim.md](overrides/neovim.md): what the editor override carries versus what a project provides, lua-language-server setup
 - [overrides/neovim-draw.md](overrides/neovim-draw.md): draw mode, why the text is the only state, how shapes and attachments are parsed, routing, testing mouse input without a screen
 - [overrides/neovim-jj.md](overrides/neovim-jj.md): `:jj show` (the review buffer and how its window splits and folds back, why jj writes the trees through `--tool`, what keeps the session out of it) `:jj squash` of a line selection and `:jj who`, testing
 - [overrides/yazi.md](overrides/yazi.md): what a plugin can do about splits, why the panes plugin is our own, background work without a task, testing from the working tree
+- [overrides/ida-pro.md](overrides/ida-pro.md): building IDA from the BitRock installer in the nix sandbox, bundled Qt, keygen guard, why nixpak gets the unwrapped package, python/theme/startup defaults in the registry, the bundled Diaphora, SigMaker and PyClassInformer plugins, accepting the EULA for a headless test
 - [overrides/nixpak.md](overrides/nixpak.md): conventions of the nixpak sandboxed overrides, the document portal ordering, obs-studio and moonlight-stream notes
