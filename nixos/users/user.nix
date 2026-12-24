@@ -99,7 +99,7 @@
                 nyx.pkgs.firefox
                 nyx.pkgs.keepassxc
                 nyx.pkgs.monero-gui
-                nyx.pkgs.ida-pro
+                (nyx.pkgs.ida-pro.override { overridesOpts.workDir = "/home/${name}/projects/@re"; })
                 nyx.pkgs.moonlight-stream
                 nyx.pkgs.neovim
                 nyx.pkgs.obs-studio

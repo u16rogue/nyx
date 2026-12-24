@@ -33,6 +33,11 @@ Confirmed by the user on mistylake (Intel iGPU plus RTX 5080) for firefox, obs-s
 
 - A sandbox binds `$XDG_RUNTIME_DIR/doc/by-app/<appId>` to `$XDG_RUNTIME_DIR/doc`. The portal file picker (`QT_QPA_PLATFORMTHEME = "xdgdesktopportal"`) exports the chosen files there.
 - Because of `-try`, a sandbox started before the document portal mounted `doc` gets no exports and no error. The Hyprland session payload calls the portal's `GetMountPoint` before starting the compositor for this reason (`overrides/hyprland/package.nix`). Other session launchers need the same.
+- ida-pro does not use it, the rest of this section is why.
+- The portal's filesystem answers `flock` with `ENOSYS` up to xdg-desktop-portal 1.22.2. Upstream commit `caa5ae9` forwards it to the real file, it is on main and in no release yet. An app that locks its input fails on an exported file even though it can stat, open and read it.
+- A file an app creates next to an exported document is not created beside the original. The portal makes it a temp file of its own (`.xdp-<name>-XXXXXX` in the host directory). Apps that write siblings of their input (IDA's database) don't fit a single file export.
+- The portal can't be told that a sandbox already sees a directory. Whether a picked file is exported or returned as its real path is decided by `flatpak info --file-access` and, without flatpak, by the `host`/`home` entries of flatpak's own metadata and override files under `~/.local/share/flatpak` (`app_has_file_access` in `document-portal/document-portal.c`). `[Context] filesystems` in the sandbox's `.flatpak-info` (nixpak's `flatpak.info`) is not read for this. So a directory bound into a sandbox still comes back as a `doc` path from the portal picker.
+- Diagnosing: `busctl --user call org.freedesktop.portal.Documents /org/freedesktop/portal/documents org.freedesktop.portal.Documents List s <appId>` lists what was exported to an app, `strace -f -y` on the launcher follows through bwrap into the app.
 
 ## obs-studio
 

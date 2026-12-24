@@ -2,8 +2,12 @@
     inputs, pkgs, lib, stdenv, fetchurl, fetchFromGitHub, writeText, dejavu_fonts, python3,
     autoPatchelfHook, patchelf, nodejs, makeWrapper, makeDesktopItem, copyDesktopItems,
     libGL, libx11, libxext, libxtst, glib, fontconfig, freetype, zlib, libxkbcommon, dbus, wayland,
-    libxcb, xcb-util-cursor, libxcb-wm, libxcb-image, libxcb-keysyms, libxcb-render-util, ...
+    libxcb, xcb-util-cursor, libxcb-wm, libxcb-image, libxcb-keysyms, libxcb-render-util,
+    overridesOpts ? {}, ...
 }: let
+    # absolute host directory that is bound read-write at the same path, the only way files get in and databases out
+    work_dir = overridesOpts.workDir or null;
+
     mkNixPak = inputs.nixpak.lib.nixpak {
         inherit (pkgs) lib;
         inherit pkgs;
@@ -108,7 +112,7 @@
             ida_dir="$out/opt/ida-pro"
             ./installer.run --mode unattended --unattendedmodeui none --activate_idalib 0 --prefix "$ida_dir"
             rm -rf "$ida_dir"/uninstall* "$ida_dir"/Uninstall*
-            # pulls in gtk3 for nothing, the sandbox uses the xdgdesktopportal theme
+            # pulls in gtk3 for nothing, the sandbox sets no platform theme
             rm "$ida_dir/plugins/platformthemes/libqgtk3.so"
             substituteInPlace "$ida_dir/cfg/idagui.cfg" --replace-fail "SHOW_BANNER = YES" "SHOW_BANNER = NO"
             # IDA 9 loads a plugins/ folder carrying an ida-plugin.json. The store copy is read only, so the bytecode is
@@ -171,7 +175,11 @@ in (mkNixPak {
 
         flatpak.appId = "com.hex_rays.ida";
         timeZone.enable = true;
-        dbus.policies."org.freedesktop.portal.Desktop" = "talk";
+        # no document portal: IDA takes a flock on its input, which the portal's filesystem answers with ENOSYS
+        # (xdg-desktop-portal <= 1.22.2), and it writes the database next to the input. Qt's own file dialog is used instead
+        # TODO: stopgap, files outside overridesOpts.workDir can't be opened. Revisit once a portal release has the flock fix
+        # (upstream commit caa5ae9), the database location still needs an answer then
+        dbus.enable = false;
         fonts = {
             enable = true;
             fonts = [ dejavu_fonts ];
@@ -187,8 +195,7 @@ in (mkNixPak {
             bind.rw = [
                 [ (sloth.mkdir (sloth.concat [ (sloth.env "HOME") "/.nyx/app-fake-root/ida/" (sloth.env "HOME") ])) (sloth.env "HOME") ]
                 [ (sloth.mkdir (sloth.concat' sloth.runtimeDir "/nyx/ida")) "/tmp" ]
-                [ (sloth.concat' sloth.runtimeDir "/doc/by-app/com.hex_rays.ida") (sloth.concat' sloth.runtimeDir "/doc") ]
-            ];
+            ] ++ lib.optional (work_dir != null) [ (sloth.mkdir work_dir) work_dir ];
 
             env = {
                 HOME = sloth.env "HOME";
@@ -196,7 +203,6 @@ in (mkNixPak {
                 XDG_CURRENT_DESKTOP = sloth.env "XDG_CURRENT_DESKTOP";
                 WAYLAND_DISPLAY = sloth.envOr "WAYLAND_DISPLAY" "wayland-0";
                 QT_QPA_PLATFORM = "wayland";
-                QT_QPA_PLATFORMTHEME = "xdgdesktopportal";
                 TMPDIR = "/tmp";
             };
         };
