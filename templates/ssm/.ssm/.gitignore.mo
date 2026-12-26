@@ -11,7 +11,6 @@
 !/clanker-ref/**/*.md
 
 !/.nyx-sbx/
-!/.nyx-sbx/dev-hook.sh
 !/.nyx-sbx/share/
 
 !/secretspec.toml

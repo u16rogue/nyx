@@ -665,8 +665,24 @@ addStep() {
     __as_arr+=("${2@Q} ${3@Q}")
 }
 
+# adds the subprojects' covers to the `covers = [ ... ];` of <flake>'s sbxShell
+# registerCovers <flake> <name>...
+registerCovers() {
+    local flake="$1" sub type cover
+    shift
+    local -a lines=() covers
+    for sub in "$@"; do
+        type="${subproject_types["$sub"]}"
+        covers=()
+        [[ -n "${tpl_covers["$type"]}" ]] && mapfile -t covers <<< "${tpl_covers["$type"]}"
+        for cover in "${covers[@]}"; do lines+=("\"$sub/$cover\""); done
+    done
+    flakeListAdd "$flake" covers "${lines[@]}"
+}
+
 # adds the cover and sandbox steps of the subprojects to `host_steps` and `sandbox_steps`
-# addSubprojectSteps <has sbx> <name>...
+# covers only become steps (`sbx-shell mcover`) for a flake that doesn't describe them
+# addSubprojectSteps <cover steps> <name>...
 addSubprojectSteps() {
     local has_sbx="$1"
     shift
@@ -1204,9 +1220,8 @@ modeOf_init() {
         else
             addStep host_steps sbx-init "sbx-shell init ${d["sandbox_id"]@Q}"
         fi
-        addStep host_steps sbx-madd "sbx-shell madd . rw ."
     fi
-    addSubprojectSteps "$has_sbx" "${subprojects[@]}"
+    addSubprojectSteps 0 "${subprojects[@]}"
     # trust the rendered .nvim.lua where neovim runs
     addEditorTrustStep
 
@@ -1221,11 +1236,14 @@ modeOf_init() {
     local flake_has_nixconfig=
     # shellcheck disable=SC2034 # used by the mo template
     (( ${#flake_substituters[@]} + ${#flake_trusted_keys[@]} )) && flake_has_nixconfig=1
-    if ! use_flakeparts='' nixpkgs_pin="$flake_nixpkgs_pin" flake_description="${d["project_description"]}" \
+    local flake_sbx_id="${d["sandbox_id"]}"
+    [[ "$flake_sbx_id" == "?" ]] && flake_sbx_id=""
+    if ! use_flakeparts='' nixpkgs_pin="$flake_nixpkgs_pin" flake_description="${d["project_description"]}" sbx_id="$flake_sbx_id" \
         mo "$ssm_dir/flake.nix.mo" > "$ssm_stage/flake.nix";
     then
         die "failed to create root flake.nix"
     fi
+    registerCovers "$ssm_stage/flake.nix" "${subprojects[@]}" || die "failed to add the covers to the sbxShell of flake.nix"
 
     printLog "creating root .gitignore"
     mo "$ssm_dir/.gitignore.mo" > "$ssm_stage/.gitignore" || die "failed to create root .gitignore"
@@ -1587,12 +1605,14 @@ modeOf_add() {
 
     local -a host_steps=() sandbox_steps=() run_done_hints=()
     local has_sbx=0
-    if command -v sbx-shell &> /dev/null && [[ -L "$ssm_root/.nyx-sbx/ptr" ]]; then
-        has_sbx=1
-    else
-        printWarn "no linked sbx-shell context, skipping the sandbox covers"
+    command -v sbx-shell &> /dev/null && [[ -L "$ssm_root/.nyx-sbx/ptr" ]] && has_sbx=1
+    local cover_steps=0
+    if ! registerCovers "$ssm_stage/flake.nix" "${subprojects[@]}"; then
+        printWarn "flake.nix has no \`covers = [ ... ];\` in an sbxShell, registering the covers in the sandbox context instead"
+        cover_steps="$has_sbx"
+        (( has_sbx )) || printWarn "no linked sbx-shell context, skipping the sandbox covers"
     fi
-    addSubprojectSteps "$has_sbx" "${subprojects[@]}"
+    addSubprojectSteps "$cover_steps" "${subprojects[@]}"
 
     # flakes only see files tracked by git
     local has_git=0

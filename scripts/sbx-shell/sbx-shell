@@ -15,10 +15,11 @@ modeOf_help() {
 $prog_name [...args] <mode> [...mode args]
 --------------------------------------------------------------------------------
 <mode>:
-    init <id,?>
+    init [id,?]
         initialize the working-directory ctxlink and its backlink, creating
         the context if needed. use '?' (quoted) to generate an id from the
         working-directory path. ids must contain only A-Z, a-z, 0-9, _ and -.
+        without an id it is taken from the flake's sbxShell.id.
         accepts an existing .nyx-sbx directory containing project config,
         but an existing ptr must be removed manually before initializing again.
     enter [-- shell args...] (default)
@@ -54,12 +55,37 @@ $prog_name [...args] <mode> [...mode args]
         mount setup as enter. pins the realized devshell in the working
         directory's ref, so it is released when that ref is collected.
         load the dev environment inside the sandbox, restore host \$SHELL,
-        then source .nyx-sbx/dev-hook.sh if present before starting the shell.
+        then run the flake's sbxShell.hook.initEnd before starting the shell.
         in every mode, .nyx-sbx/share/ is mounted read-write if present; the
         rest of .nyx-sbx stays hidden.
         the startup script is mounted at /run/nyx-sbx-init.
-        if the project has a secretspec.toml, your key for its secrets is
-        unwrapped on the host and handed in: secrets/keys/gpg_<fingerprint>
+        the flake can describe the sandbox itself in a top-level sbxShell
+        output (the name has to appear in flake.nix):
+            sbxShell = {
+                id = \"name\";                      # only read by init
+                mounts = { \".\" = \"rw\"; \"../lib\" = \"r\"; };   # r, rw or o
+                covers = [ \"node_modules\" ];
+                wayland = true;                   # see config
+                gpu = false;
+                secretspec = true;
+                hook.initEnd = \"export EDITOR=nvim\";  # bash, sourced last
+                mode = \"enforce\";               # enforce, apply or ignore
+            };
+        relative paths are relative to the working directory. mode says how
+        it meets what madd, mcover and config registered in the context:
+        enforce (the default) uses the description alone: the context's own
+        mounts, covers and config stay registered but are left out, nothing
+        of the description is registered in the context, and what a covered
+        directory holds on the host is moved into its cover (like mcover
+        --move, an entry the cover already has stays hidden on the host).
+        apply adds it to the context's, which wins where both name the same
+        path. ignore leaves the description out. the flake is the sandbox's to write, so
+        a description is only applied once you approved it: it is shown with
+        its paths resolved the first time and whenever it changes, and its hash
+        is kept in the context's trust. declined or without a terminal, the
+        last approved one is used.
+        with secretspec on (see config) and a secretspec.toml in the project,
+        your key for its secrets is unwrapped on the host and handed in: secrets/keys/gpg_<fingerprint>
         for a gpg key in your keyring, else secrets/keys/pass_<name> (named
         by NYX_SECRETS_KEY or picked) with its passphrase. it has to hold
         exactly one age key, only that crosses, mounted read-only at
@@ -67,12 +93,28 @@ $prog_name [...args] <mode> [...mode args]
         AGE_IDENTITY set to it, so secretspec (and age, sops) inside open
         everything it opens. the secrets of the default profile are then
         exported into the dev environment (\`secretspec export\`), before
-        .nyx-sbx/dev-hook.sh. a file is used silently once you trusted it:
+        hook.initEnd. a file is used silently once you trusted it:
         the first time its public key is shown and the file's hash is kept
         in the context's trust (see trust).
     trust [list|rm <hash>]
         list what the working directory's context trusts (the secrets keys
-        it unwraps without asking), or take one back by its hash.
+        it unwraps without asking, the flake's sandbox descriptions it
+        applies), or take one back by its hash.
+    config [list|<key> <on|off>]
+        list or change what the working directory's context is allowed beyond
+        the defaults. everything is off until turned on, and it is kept in the
+        context, outside of anything the sandbox can write. keys:
+        wayland: windows on the host compositor through a filtering proxy
+            (wl-veil) that only passes what a normal application needs:
+            surfaces, input, outputs and the clipboard. screen capture,
+            clipboard managers, virtual input and layer shell stay out of
+            reach. a sandboxed window can still read and replace the
+            clipboard while focused and look like any other window.
+        gpu: the host's render devices (/dev/dri) and drivers, and with
+            wayland on, gpu buffers. exposes the kernel graphics driver.
+        secretspec: nix-develop hands your key for the project's secrets in
+            and loads them (see nix-develop). whatever runs inside can then
+            read everything that key opens.
     gc
         garbage collect stale backlinks and unreferenced contexts. preserves
         contexts with missing backlink directories or inspection errors.
@@ -882,8 +924,8 @@ createBacklink() {
 
 # init mode
 modeOf_init() {
-    if (( $# != 2 )); then
-        printErr "usage: $prog_name init <id,?>"
+    if (( $# > 2 )); then
+        printErr "usage: $prog_name init [id,?]"
         exit 1
     fi
 
@@ -893,8 +935,22 @@ modeOf_init() {
         exit 1
     fi
 
-    local context_id="$2"
-    if [[ "$context_id" == '?' ]]; then
+    local context_id="${2:-}"
+    if (( $# == 1 )); then
+        local eval_root description
+        if ! eval_root="$(mktemp -d)"; then
+            printErr "couldn't create a directory to evaluate the flake in"
+            exit 1
+        fi
+        flakeDescriptionEval "$eval_root" "" "" description || description=
+        rm -rf -- "$eval_root"
+        [[ -n "$description" ]] && context_id="$(jq -r '.id // ""' <<< "$description")"
+        if [[ -z "$context_id" ]]; then
+            printErr "no id given and the flake has no sbxShell.id. usage: $prog_name init [id,?]"
+            exit 1
+        fi
+        printLog "using the flake's context id: $context_id"
+    elif [[ "$context_id" == '?' ]]; then
         if ! context_id="$(mkDirectoryId)"; then
             printErr "can't resolve working-directory id"
             exit 1
@@ -1147,6 +1203,28 @@ assertDevProjectMount() {
 
 # Append to the caller's array by name. Keep the policy and temporary mount
 # tables local, passing them explicitly to the helpers that need them.
+# Moves what <target> holds on the host into its cover. An entry the cover already has stays
+# where it is, hidden by the cover.
+coverEntriesMove() {
+    local target_path="$1" backing_path="$2" entry moved=0 kept=0
+    [[ -d "$target_path" && ! -L "$target_path" && -w "$target_path" ]] || return 0
+    local -a entries=()
+    dirEntriesRead "$target_path" entries || return 1
+    for entry in "${entries[@]}"; do
+        if [[ "${entry##*/}" == "$ctxlink_marker_name" || -e "$backing_path/${entry##*/}" || -L "$backing_path/${entry##*/}" ]]; then
+            (( kept += 1 ))
+            continue
+        fi
+        if ! mv -T -- "$entry" "$backing_path/${entry##*/}"; then
+            printErr "couldn't move '$entry' into its cover"
+            return 1
+        fi
+        (( moved += 1 ))
+    done
+    (( moved == 0 )) || printLog "moved $moved entries from '$target_path' into its cover"
+    (( kept == 0 )) || printWarn "$kept entries of '$target_path' are already in its cover and stay hidden on the host"
+}
+
 appendContextBwrapArgs() {
     local context_path="$1"
     local -n bwrap_args="$2"
@@ -1160,12 +1238,48 @@ appendContextBwrapArgs() {
     local -A mounted_backings=()
     local -A mounted_lowers=()
     local -a sorted_target_paths=()
-    local mount_mode
-    for mount_mode in ro rw o; do
-        readMountRegistrations "$context_path/mount/$mount_mode" "$mount_mode" "$context_path/overlay" \
-            mount_modes mount_states home_paths || return 1
-    done
-    readCoverRegistrations "$context_path/cover" covers || return 1
+    local enforced=0
+    [[ -n "${4:-}" && "$(jq -r .mode <<< "$4")" == enforce ]] && enforced=1
+    if (( ! enforced )); then
+        local mount_mode
+        for mount_mode in ro rw o; do
+            readMountRegistrations "$context_path/mount/$mount_mode" "$mount_mode" "$context_path/overlay" \
+                mount_modes mount_states home_paths || return 1
+        done
+        readCoverRegistrations "$context_path/cover" covers || return 1
+    fi
+
+    # The approved flake description, a registration of the context wins on the same path.
+    if [[ -n "${4:-}" ]]; then
+        local -a described=()
+        local described_path
+        mapfile -d '' -t described < <(jq -j '.mounts | to_entries[] | .key, "\u0000", .value, "\u0000"' <<< "$4")
+        local i
+        for (( i = 0; i < ${#described[@]}; i += 2 )); do
+            described_path="${described[i]}"
+            [[ -n "${mount_modes[$described_path]:-}" ]] && continue
+            if [[ "$(resolveMountPath "$described_path" "${home_paths[@]}")" != "$described_path" || ! -d "$described_path" ]]; then
+                printErr "a mount of the approved sandbox description has changed or is missing: $described_path"
+                return 1
+            fi
+            mount_modes["$described_path"]="${described[i + 1]}"
+            mount_states["$described_path"]="$context_path/overlay/$(mkHash "$described_path")"
+        done
+        mapfile -d '' -t described < <(jq -j '.covers[] | ., "\u0000"' <<< "$4")
+        for described_path in "${described[@]}"; do
+            [[ -n "${covers[$described_path]:-}" ]] && continue
+            validateCoverTarget "$described_path" || return 1
+            covers["$described_path"]="$context_path/cover-described/$(mkHash "$described_path")/upper"
+            dirPathCreate "${covers[$described_path]}" || return 1
+            if ! ln -sfnT -- "$described_path" "${covers[$described_path]%/upper}/ptr"; then
+                printErr "couldn't label the cover of '$described_path'"
+                return 1
+            fi
+            if (( enforced )); then
+                coverEntriesMove "$described_path" "${covers[$described_path]}" || return 1
+            fi
+        done
+    fi
 
     # Require a registered project mount for devshell entry
     if [[ -n "${3:-}" ]]; then
@@ -1213,6 +1327,178 @@ appendContextBwrapArgs() {
     # The caller masks the ctxlink after these mounts. Validate its destination
     # while the backing-directory table is still in scope.
     validateMountDestination "$context_path" "$PWD/$ctxlink_marker_name" mounted_backings mounted_lowers || return 1
+}
+
+# Sandbox description from the flake
+# The sbxShell output is evaluated like the devshell, in a sandbox, here one that only has the
+# project read-only on <root>. What comes back is the sandbox's own text: it is checked against
+# a fixed shape, its paths go through the madd and mcover checks and are stored resolved, so
+# repointing a symlink changes the hash the user approved.
+flakeDescriptionEval() {
+    local root_path="$1" passwd_text="$2" group_text="$3"
+    local -n evaluated_description="$4"
+    evaluated_description=
+    [[ -f "$PWD/flake.nix" ]] || return 0
+    grep -q sbxShell -- "$PWD/flake.nix" || return 0
+    local nix_bin
+    if ! command -v jq &> /dev/null || ! nix_bin="$(command -v nix)" || ! nix_bin="$(realpath -e -- "$nix_bin")"; then
+        printWarn "nix and jq are needed to read the flake's sbxShell"
+        return 1
+    fi
+    local -a home_paths=()
+    readHomePaths home_paths || return 1
+    if [[ "$(resolveMountPath "$PWD" "${home_paths[@]}")" != "$PWD" ]] || ! dirPathAssert "$root_path$PWD"; then
+        printWarn "the working directory can't be mounted to read the flake's sbxShell"
+        return 1
+    fi
+
+    local -a eval_args=(                                                \
+        --unshare-all --share-net --clearenv --die-with-parent          \
+        --bind "$root_path" /                                           \
+        --ro-bind /nix /nix                                             \
+        --ro-bind-try /etc/nix/registry.json /etc/nix/registry.json     \
+        --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp               \
+        --ro-bind /etc/resolv.conf /etc/resolv.conf                     \
+        --ro-bind /etc/ssl /etc/ssl                                     \
+        --ro-bind-try /etc/static/ssl /etc/static/ssl                   \
+        --setenv HOME "$HOME" --setenv USER "$USER"                     \
+        --ro-bind "$PWD" "$PWD" --chdir "$PWD"                          \
+    );
+    [[ -e "$PWD/$ctxlink_marker_name" ]] && eval_args+=(--tmpfs "$PWD/$ctxlink_marker_name")
+    local passwd_fd group_fd
+    if [[ -n "$passwd_text" ]]; then
+        exec {passwd_fd}<<< "$passwd_text"
+        exec {group_fd}<<< "$group_text"
+        eval_args+=(--ro-bind-data "$group_fd" /etc/group --ro-bind-data "$passwd_fd" /etc/passwd)
+    fi
+    local eval_output eval_status=0
+    eval_output="$(bwrap "${eval_args[@]}" -- "$nix_bin" --extra-experimental-features 'nix-command flakes' \
+        eval --json --no-write-lock-file .#sbxShell)" || eval_status=1
+    [[ -n "$passwd_text" ]] && exec {passwd_fd}<&- {group_fd}<&-
+    if (( eval_status )); then
+        printWarn "couldn't evaluate the flake's sbxShell"
+        return 1
+    fi
+    # shellcheck disable=SC2016
+    if (( ${#eval_output} > 65536 )) || ! jq -e '
+        def text: type == "string" and length > 0 and (contains("\u0000") | not);
+        type == "object"
+        and (keys - ["id", "mode", "mounts", "covers", "wayland", "gpu", "secretspec", "hook"] == [])
+        and (.id == null or (.id | text))
+        and (.mode == null or (.mode | IN("enforce", "apply", "ignore")))
+        and ((.mounts // {}) | type == "object" and all(to_entries[]; (.key | text) and (.value | IN("r", "ro", "rw", "o"))))
+        and ((.covers // []) | type == "array" and all(.[]; text))
+        and (.wayland == null or (.wayland | type == "boolean"))
+        and (.gpu == null or (.gpu | type == "boolean"))
+        and (.secretspec == null or (.secretspec | type == "boolean"))
+        and (.hook == null or (.hook | type == "object" and (keys - ["initEnd"] == []) and (.initEnd == null or (.initEnd | type == "string"))))
+    ' <<< "$eval_output" > /dev/null; then
+        printWarn "the flake's sbxShell is not a valid description (id, mode, mounts, covers, wayland, gpu, secretspec, hook)"
+        return 1
+    fi
+    # The caller reads this output through the supplied name.
+    # shellcheck disable=SC2034
+    evaluated_description="$eval_output"
+}
+
+# Prints the description with absolute, resolved paths, the form that is approved and applied.
+flakeDescriptionResolve() {
+    local description="$1" resolved path mode
+    local -a home_paths=() fields=()
+    readHomePaths home_paths || return 1
+    resolved="$(jq -c '{ mode: (.mode // "enforce"), mounts: {}, covers: [], wayland: (.wayland // false), gpu: (.gpu // false), secretspec: (.secretspec // false), hook: { initEnd: (.hook.initEnd // "") } }' <<< "$description")" || return 1
+
+    mapfile -d '' -t fields < <(jq -j '(.mounts // {}) | to_entries[] | .key, "\u0000", .value, "\u0000"' <<< "$description")
+    local i
+    for (( i = 0; i < ${#fields[@]}; i += 2 )); do
+        path="${fields[i]}"
+        mode="${fields[i + 1]}"
+        [[ "$mode" == r ]] && mode=ro
+        [[ "$path" != /* ]] && path="$PWD/$path"
+        path="$(resolveMountPath "$path" "${home_paths[@]}")" || return 1
+        if [[ ! -d "$path" ]]; then
+            printErr "mount path is not a directory: $path"
+            return 1
+        fi
+        resolved="$(jq -c --arg path "$path" --arg mode "$mode" '.mounts[$path] = $mode' <<< "$resolved")" || return 1
+    done
+
+    mapfile -d '' -t fields < <(jq -j '(.covers // [])[] | ., "\u0000"' <<< "$description")
+    for path in "${fields[@]}"; do
+        [[ "$path" != /* ]] && path="$PWD/$path"
+        path="$(resolveCoverTarget "$path")" || return 1
+        resolved="$(jq -c --arg path "$path" '.covers += [$path]' <<< "$resolved")" || return 1
+    done
+    jq -S -c '.covers |= unique' <<< "$resolved"
+}
+
+# A hook is shown as its lines, each still a JSON string: readable, and nothing of the sandbox's
+# text reaches the terminal unescaped.
+flakeDescriptionPrint() {
+    jq '.hook.initEnd |= ((. // "") | split("\n"))' <<< "$1"
+}
+
+# Prints the description to apply: <resolved> once its hash is trusted for this directory, else
+# the last approved one, else nothing. Without <resolved> (the flake's one is unusable) it's the
+# last approved one.
+flakeDescriptionApprove() {
+    local context_path="$1" resolved="$2" directory_id hash
+    directory_id="$(mkDirectoryId)" || return 1
+    local trust_file="$context_path/trust/sandbox-descriptions"
+    local approved_file="$context_path/refs/$directory_id/sandbox-description.json"
+    local approved="" fallback="continuing without it"
+    if [[ -f "$approved_file" && -f "$trust_file" ]]; then
+        approved="$(< "$approved_file")"
+        if grep -qxF -- "$(printf '%s' "$approved" | sha256sum | cut -d ' ' -f 1) $PWD" "$trust_file"; then
+            fallback="using the last approved one"
+        else
+            approved=
+        fi
+    fi
+    if [[ -z "$resolved" ]]; then
+        printWarn "the flake's sbxShell can't be applied, $fallback"
+        [[ -n "$approved" ]] && printf '%s\n' "$approved"
+        return 0
+    fi
+    if [[ "$approved" == "$resolved" ]]; then
+        printf '%s\n' "$resolved"
+        return 0
+    fi
+
+    if [[ ! -t 0 || ! -t 2 ]]; then
+        printWarn "the flake's sandbox description isn't approved yet and this is no terminal to ask in, $fallback"
+        [[ -n "$approved" ]] && printf '%s\n' "$approved"
+        return 0
+    fi
+    if [[ -n "$approved" ]] && command -v diff &> /dev/null; then
+        printWarn "the flake's sandbox description changed:"
+        diff -u --label approved --label flake <(flakeDescriptionPrint "$approved") <(flakeDescriptionPrint "$resolved") >&2 || true
+    else
+        printWarn "the flake describes this sandbox:"
+        flakeDescriptionPrint "$resolved" >&2
+    fi
+    [[ "$(jq -r .mode <<< "$resolved")" == enforce ]] \
+        && printWarn "enforce: the context's own mounts, covers and config are left out, and what its covered directories hold on the host is moved into their covers"
+    local answer
+    read -rp "apply it to this sandbox context? [y/*]: " answer || answer=""
+    if [[ "$answer" != y ]]; then
+        printLog "not approved, $fallback"
+        [[ -n "$approved" ]] && printf '%s\n' "$approved"
+        return 0
+    fi
+    hash="$(printf '%s' "$resolved" | sha256sum | cut -d ' ' -f 1)" || return 1
+    local kept="" line
+    if [[ -f "$trust_file" ]]; then
+        while IFS= read -r line; do
+            if [[ "${line#* }" != "$PWD" ]]; then kept+="$line"$'\n'; fi
+        done < "$trust_file"
+    fi
+    if ! { mkdir -p -- "${trust_file%/*}" "${approved_file%/*}" \
+        && printf '%s%s %s\n' "$kept" "$hash" "$PWD" > "$trust_file" \
+        && printf '%s\n' "$resolved" > "$approved_file"; }; then
+        printWarn "failed to remember the approval, it's asked again next time"
+    fi
+    printf '%s\n' "$resolved"
 }
 
 # Devshell environment preparation and GC roots
@@ -1345,7 +1631,7 @@ secretKeyPrepare() {
     fi
 
     local trust_file="$context_path/trust/secret-keys"
-    # set once a key of yours failed, its reason mustn't scroll away under the dev-hook's zellij
+    # set once a key of yours failed, its reason mustn't scroll away under a hook's zellij
     local key_failed=0
     local relative content hash trusted plain unwrap_error line key_line key_count pub key_fd
     for file in "${candidates[@]}"; do
@@ -1508,6 +1794,45 @@ modeOf_trust() {
     esac
 }
 
+readonly -a CONFIG_KEYS=(wayland gpu secretspec)
+
+contextConfigEnabled() {
+    [[ -f "$1/config/$2" ]]
+}
+
+# config mode
+modeOf_config() {
+    shift
+    local PWD
+    if ! PWD="$(pwd -P)"; then
+        printErr "couldn't resolve working directory"
+        exit 1
+    fi
+    local context_id config_dir key
+    context_id="$(resolveCtxlink "$PWD/$ctxlink_marker_name")" || exit 1
+    config_dir="$NYX_SBX_SHELL_DIR/$context_id/config"
+    if [[ "${1:-list}" == list ]]; then
+        for key in "${CONFIG_KEYS[@]}"; do
+            if contextConfigEnabled "${config_dir%/*}" "$key"; then printf '%s on\n' "$key"; else printf '%s off\n' "$key"; fi
+        done
+        return
+    fi
+    local known=0
+    for key in "${CONFIG_KEYS[@]}"; do
+        [[ "$key" == "$1" ]] && known=1
+    done
+    if (( ! known )) || [[ "${2:-}" != on && "${2:-}" != off ]]; then
+        printErr "usage: $prog_name config [list|<${CONFIG_KEYS[*]}> <on|off>]"
+        exit 1
+    fi
+    if [[ "$2" == on ]]; then
+        { mkdir -p -- "$config_dir" && : > "$config_dir/$1"; } || { printErr "failed to write $config_dir/$1"; exit 1; }
+    else
+        rm -f -- "$config_dir/$1" || { printErr "failed to remove $config_dir/$1"; exit 1; }
+    fi
+    printLog "$1 is $2 for context $context_id, it applies the next time the sandbox is entered"
+}
+
 # enter mode (default)
 modeOf_enter() {
     # Nix-develop mode and fragment selection
@@ -1604,6 +1929,29 @@ $id_gn:x:$id_g:"
         exit 1
     fi
     dirPathCreate "$ffs_root/$HOME" || exit 1 # can create the home dir and root dir in oneshot
+
+    local description=
+    if [[ -n "$develop_fragment" ]]; then
+        local evaluated has_description=1
+        if ! flakeDescriptionEval "$ffs_root" "$passwd_text" "$group_text" evaluated; then
+            evaluated=
+        elif [[ -n "$evaluated" && "$(jq -r .mode <<< "$evaluated")" == ignore ]]; then
+            printLog "the flake's sbxShell is set to ignore, it isn't applied"
+            has_description=0
+        elif [[ -n "$evaluated" ]]; then
+            evaluated="$(flakeDescriptionResolve "$evaluated")" || evaluated=
+        else
+            has_description=0
+        fi
+        if (( has_description )); then
+            description="$(flakeDescriptionApprove "$context_path" "$evaluated")" || description=
+        fi
+    fi
+    local enforced=0
+    if [[ -n "$description" && "$(jq -r .mode <<< "$description")" == enforce ]]; then
+        printLog "the sandbox description is enforced, the context's own mounts, covers and config are left out"
+        enforced=1
+    fi
 
     # Initialize bwrap
     local -a args_for_bwrap=(             \
@@ -1702,8 +2050,104 @@ $id_gn:x:$id_g:"
         fi
     fi
 
+    # Filtered wayland socket
+    # Same shape as the session bus: wl-veil sits in front of the compositor and only announces the
+    # globals below, binding anything else is refused. It runs for as long as something holds the
+    # write end of the pipe its child reads, which the sandbox inherits.
+    local gpu_enabled=0 wayland_enabled=0
+    (( ! enforced )) && contextConfigEnabled "$context_path" gpu && gpu_enabled=1
+    (( ! enforced )) && contextConfigEnabled "$context_path" wayland && wayland_enabled=1
+    if [[ -n "$description" ]]; then
+        [[ "$(jq -r .gpu <<< "$description")" == true ]] && gpu_enabled=1
+        [[ "$(jq -r .wayland <<< "$description")" == true ]] && wayland_enabled=1
+    fi
+    if (( wayland_enabled )); then
+        local wayland_host="${WAYLAND_DISPLAY:-}"
+        [[ -n "$wayland_host" && "$wayland_host" != /* ]] && wayland_host="${XDG_RUNTIME_DIR:-}/$wayland_host"
+        if [[ ! -S "$wayland_host" || ! -d "${XDG_RUNTIME_DIR:-}" ]]; then
+            printWarn "wayland is on for this sandbox but there is no compositor socket, continuing without it"
+        elif ! command -v wl-veil &> /dev/null; then
+            printWarn "wayland is on for this sandbox but wl-veil is not available, continuing without it"
+        else
+            local -a wayland_globals=(                   \
+                wl_compositor                            \
+                wl_subcompositor                         \
+                wl_shm                                   \
+                wl_seat                                  \
+                wl_output                                \
+                wl_data_device_manager                   \
+                zwp_primary_selection_device_manager_v1  \
+                xdg_wm_base                              \
+                xdg_activation_v1                        \
+                zxdg_output_manager_v1                   \
+                zxdg_decoration_manager_v1               \
+                org_kde_kwin_server_decoration_manager   \
+                wp_viewporter                            \
+                wp_fractional_scale_manager_v1           \
+                wp_cursor_shape_manager_v1               \
+                wp_single_pixel_buffer_manager_v1        \
+                wp_presentation                          \
+                zwp_text_input_manager_v3                \
+                zwp_relative_pointer_manager_v1          \
+                zwp_pointer_constraints_v1               \
+            );
+            (( gpu_enabled )) && wayland_globals+=(zwp_linux_dmabuf_v1 wp_linux_drm_syncobj_manager_v1)
+            local -a wayland_filters=()
+            local wayland_global
+            for wayland_global in "${wayland_globals[@]}"; do
+                wayland_filters+=(-f "$wayland_global")
+            done
+            local wayland_dir wayland_fd
+            if wayland_dir="$(mktemp -d -- "$XDG_RUNTIME_DIR/nyx-sbx-wl.XXXXXX")"; then
+                # A runtime directory of its own makes the proxy's socket land in it as wayland-1.
+                exec {wayland_fd}> >(
+                    env -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$wayland_dir" WAYLAND_DISPLAY="$wayland_host" \
+                        wl-veil -i "${wayland_filters[@]}" -- cat > /dev/null
+                    rm -rf -- "$wayland_dir"
+                )
+                local wayland_tries=0
+                while [[ ! -S "$wayland_dir/wayland-1" ]] && (( wayland_tries++ < 100 )); do
+                    sleep 0.05
+                done
+                if [[ -S "$wayland_dir/wayland-1" ]]; then
+                    local runtime_dir="/run/user/$id_u"
+                    args_for_bwrap+=(                                                  \
+                        --perms 0700 --dir "$runtime_dir"                              \
+                        --bind "$wayland_dir/wayland-1" "$runtime_dir/wayland-0"       \
+                        --setenv XDG_RUNTIME_DIR "$runtime_dir"                        \
+                        --setenv WAYLAND_DISPLAY wayland-0                             \
+                        --setenv XDG_SESSION_TYPE wayland                              \
+                        --setenv XDG_CURRENT_DESKTOP "${XDG_CURRENT_DESKTOP:-}"        \
+                    );
+                else
+                    printWarn "wayland proxy did not start, continuing without a display"
+                    exec {wayland_fd}>&-
+                fi
+            else
+                printWarn "failed to create the wayland proxy directory, continuing without a display"
+            fi
+        fi
+    fi
+
+    # Render devices
+    if (( gpu_enabled )); then
+        if [[ -d /dev/dri ]]; then
+            args_for_bwrap+=(                                           \
+                --dev-bind /dev/dri /dev/dri                            \
+                --ro-bind-try /sys/dev/char /sys/dev/char               \
+                --ro-bind-try /run/opengl-driver /run/opengl-driver     \
+            );
+            local pci_root
+            for pci_root in /sys/devices/pci*; do
+                [[ -d "$pci_root" ]] && args_for_bwrap+=(--ro-bind "$pci_root" "$pci_root")
+            done
+        else
+            printWarn "gpu is on for this sandbox but there is no /dev/dri, continuing without it"
+        fi
+    fi
+
     # Registered context mounts and covers
-    appendContextBwrapArgs "$context_path" args_for_bwrap "${develop_fragment:+$PWD}" || exit 1
+    appendContextBwrapArgs "$context_path" args_for_bwrap "${develop_fragment:+$PWD}" "$description" || exit 1
 
     # Hide the context link within the sandbox
     # Q: why `tmpfs` instead of `ro-bind` ?
@@ -1722,18 +2166,6 @@ $id_gn:x:$id_g:"
         args_for_bwrap+=(--bind "$share_path" "$share_path")
     fi
 
-    # Expose the project's dev hook
-    # A tracked project file: hiding it makes git inside the sandbox report it
-    # as deleted, so bind it read-only in every mode. nix-develop sources it.
-    local dev_hook="$PWD/$ctxlink_marker_name/dev-hook.sh"
-    if [[ -e "$dev_hook" || -L "$dev_hook" ]]; then
-        if [[ -L "$dev_hook" || ! -f "$dev_hook" || ! -r "$dev_hook" ]]; then
-            printErr "dev hook must be a readable, non-symlink file: $dev_hook"
-            exit 1
-        fi
-        args_for_bwrap+=(--ro-bind "$dev_hook" "$dev_hook")
-    fi
-
     # Shell or devshell entry command
     local -a entry_command=("$SHELL" "${shell_args[@]}")
     if [[ -n "$develop_fragment" ]]; then
@@ -1742,7 +2174,7 @@ $id_gn:x:$id_g:"
         # runs the flake shellHook and sets SHELL to bash), then the host's
         # SHELL, fragment and shell args as quoted literals, then
         # what the project's secrets are exported and linked as, then it sources
-        # the read-only project hook, so the hook sees all of it.
+        # the approved description's hook, so the hook sees all of it.
         local startup startup_fd
         prepareDevEnvironment "$context_path" "$develop_fragment" startup args_for_bwrap "$passwd_text" "$group_text" || exit 1
         # NIX_FRAGMENT expands in the sandbox, after the flake's shellHook.
@@ -1753,13 +2185,27 @@ $id_gn:x:$id_g:"
         # Unwrap the user's secrets key on the host, after the devshell built so a
         # failed build doesn't cost a passphrase. The secrets are exported before the
         # hook, a project doesn't need one for them.
-        if [[ -f "$PWD/secretspec.toml" ]]; then
-            local secret_init
-            secretKeyPrepare "$context_path" args_for_bwrap secret_init
-            [[ -n "$secret_init" ]] && printf -v startup '%s\n%s' "$startup" "$secret_init"
+        local secretspec_enabled=0
+        (( ! enforced )) && contextConfigEnabled "$context_path" secretspec && secretspec_enabled=1
+        [[ -n "$description" && "$(jq -r .secretspec <<< "$description")" == true ]] && secretspec_enabled=1
+        if (( secretspec_enabled )); then
+            if [[ -f "$PWD/secretspec.toml" ]]; then
+                local secret_init
+                secretKeyPrepare "$context_path" args_for_bwrap secret_init
+                [[ -n "$secret_init" ]] && printf -v startup '%s\n%s' "$startup" "$secret_init"
+            fi
+        elif [[ -f "$PWD/secretspec.toml" ]]; then
+            printLog "the project has a secretspec.toml but secretspec is off, its secrets aren't loaded (sbxShell.secretspec or '$prog_name config secretspec on')"
         fi
-        # Validated and bound above; the hook's own path keeps its errors legible.
-        [[ -f "$dev_hook" ]] && printf -v startup '%s\nsource %q' "$startup" "$dev_hook"
+        # Its own file keeps the hook's errors legible.
+        local hook_init_end=
+        [[ -n "$description" ]] && hook_init_end="$(jq -r '.hook.initEnd // ""' <<< "$description")"
+        if [[ -n "$hook_init_end" ]]; then
+            local hook_fd
+            exec {hook_fd}<<< "$hook_init_end"
+            args_for_bwrap+=(--ro-bind-data "$hook_fd" /run/nyx-sbx-hook-init-end)
+            printf -v startup '%s\nsource /run/nyx-sbx-hook-init-end' "$startup"
+        fi
         # A private descriptor avoids shared startup files racing between
         # simultaneous entries and keeps context metadata outside the sandbox.
         exec {startup_fd}<<< "$startup"
@@ -1810,5 +2256,6 @@ case "${1:-enter}" in
     scan-coverables) modeOf_scanCoverables "$@" ;;
     gc) modeOf_gc "$@" ;;
     trust) modeOf_trust "$@" ;;
+    config) modeOf_config "$@" ;;
     *) printErr "unknown command: $1. see \`$prog_name help\`."; exit 1 ;;
 esac

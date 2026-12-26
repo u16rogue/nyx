@@ -24,7 +24,7 @@ nyx is a NixOS flake: host and user configurations (`nixos/`), wrapped packages 
 - [jj-config.md](jj-config.md): where a project's jj config lives (`.jj.toml`, `.jj/local.toml`, jj's own repo config in the home), how it is loaded, why not the repo config
 - [nixos/efsp.md](nixos/efsp.md): partial preservation, how it rides on the preservation module, the generation links, partial mounts nested in preserved directories, installer interaction, moving existing content into a partial directory
 - [nixos/mistyriver.md](nixos/mistyriver.md): the G14 laptop, where asusd keeps its settings and why they are preserved, the stray nvidia backlight, brightness keys, how temporary ssh was done
-- [scripts/sbx-shell.md](scripts/sbx-shell.md): the sandbox's terms, mount and cover semantics, what is exposed inside, nix-develop, unwrapping the secrets key and trust, terminal images through zellij, hazards
+- [scripts/sbx-shell.md](scripts/sbx-shell.md): the sandbox's terms, mount and cover semantics, what is exposed inside, nix-develop, the flake's `sbxShell` description and its approval, unwrapping the secrets key and trust, context config with the filtered wayland socket and gpu, terminal images through zellij, hazards
 - [scripts/jj-push.md](scripts/jj-push.md): first push of a new project, how the bookmark and its tracking come to exist, rejected alternatives, testing outside a sandbox
 - [scripts/repo-init.md](scripts/repo-init.md): forgejo repo plus github push mirror, why an ssh mirror with a deploy key, forgejo gotchas (ssh in PATH, LTS api), testing against a mock
 - [templates/ssm-subproject-templates.md](templates/ssm-subproject-templates.md): what a subproject template type ships, lockfiles and the devshell, testing one without the tui

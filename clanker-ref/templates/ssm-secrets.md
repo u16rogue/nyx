@@ -28,7 +28,7 @@ Decided over several iterations with the user, each step rejected for a reason t
 - `key rm` can't tell which `gpg_` files belong to the name (filenames carry fingerprints, rosters carry names), it removes `pass_<name>` and asks to delete the rest by hand.
 - nixpkgs' plain `bash` has no `compgen` (no programmable completion), the run script's bash is that one.
 - `ssm init` sets the secrets up after `commitStage`, straight in the project, in a subshell so a failing `die` doesn't abort the init. The files are added by a `git-add-secrets` step.
-- Existing projects: `.nyx-sbx/share/secrets-migrate.sh` (untracked, a one off like the other migration scripts there) adds `secretspec age` to the devshell lines of flake.nix (sbx-shell runs `secretspec export` from the devshell) and runs the repo's `ssm secrets init --gpg <fpr>` in each template project without a `secretspec.toml` whose signing key is a gpg key in the keyring. A template project is one with the template's one line devshell package list, which also keeps the nyx repo itself out. `ssm secrets init` brings the ignores, the dev-hook has nothing to do with the secrets.
+- Existing projects: `.nyx-sbx/share/secrets-migrate.sh` (untracked, a one off like the other migration scripts there) adds `secretspec age` to the devshell lines of flake.nix (sbx-shell runs `secretspec export` from the devshell) and runs the repo's `ssm secrets init --gpg <fpr>` in each template project without a `secretspec.toml` whose signing key is a gpg key in the keyring. A template project is one with the template's one line devshell package list, which also keeps the nyx repo itself out. `ssm secrets init` brings the ignores, the hook has nothing to do with the secrets.
 
 ## Testing without the tui
 

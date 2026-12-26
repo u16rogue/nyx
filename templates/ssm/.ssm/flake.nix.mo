@@ -1,6 +1,6 @@
 {{! inputs, nixConfig and overlays are filled in by the subproject templates (_ssm.sh), outputs use an overlayed nixpkgs, the devshell frags carry the nix/bash/lua language servers }}
 {
-    # `ssm add` appends to the inputs, subprojects, overlays and nixConfig lists,
+    # `ssm add` appends to the inputs, subprojects, overlays, covers and nixConfig lists,
     # keep their `<name> = {` / `<name> = [` openers on their own line
     inputs = {
         nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -72,6 +72,29 @@
             {{/flake_devshell_frags}}
             };
         };
+
+        flake.sbxShell = {
+            {{#sbx_id}}
+            id = "{{sbx_id}}";
+            {{/sbx_id}}
+            mounts = { "." = "rw"; };
+            covers = [
+            ];
+            secretspec = true;
+            hook.initEnd = /*bash*/ ''
+                if command -v nvim &> /dev/null; then
+                    export EDITOR=nvim
+                fi
+
+                if (( $# == 0 )) && command -v zellij &> /dev/null; then
+                    zellij_args=()
+                    if [[ -f "$PWD/.nyx-sbx/share/zellij.kdl" ]]; then
+                        zellij_args+=(--layout "$PWD/.nyx-sbx/share/zellij.kdl")
+                    fi
+                    exec zellij "''${zellij_args[@]}" attach --create main
+                fi
+            '';
+        };
     });
     {{/use_flakeparts}}
     {{^use_flakeparts}}
@@ -109,6 +132,29 @@
             };
         {{/flake_devshell_frags}}
         });
+
+        sbxShell = {
+            {{#sbx_id}}
+            id = "{{sbx_id}}";
+            {{/sbx_id}}
+            mounts = { "." = "rw"; };
+            covers = [
+            ];
+            secretspec = true;
+            hook.initEnd = /*bash*/ ''
+                if command -v nvim &> /dev/null; then
+                    export EDITOR=nvim
+                fi
+
+                if (( $# == 0 )) && command -v zellij &> /dev/null; then
+                    zellij_args=()
+                    if [[ -f "$PWD/.nyx-sbx/share/zellij.kdl" ]]; then
+                        zellij_args+=(--layout "$PWD/.nyx-sbx/share/zellij.kdl")
+                    fi
+                    exec zellij "''${zellij_args[@]}" attach --create main
+                fi
+            '';
+        };
     };
     {{/use_flakeparts}}
 }

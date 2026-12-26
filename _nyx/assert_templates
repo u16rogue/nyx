@@ -218,11 +218,6 @@ compare_lockfiles() {
 # only the barebones dev template mirrors the root, ssm handles its own customization
 DEV_TEMPLATE_DIR="$PROJECT_DIR/templates/dev"
 
-echo "[check] .nyx-sbx/dev-hook.sh"
-compare_diff \
-    "$PROJECT_DIR/.nyx-sbx/dev-hook.sh" \
-    "$DEV_TEMPLATE_DIR/.nyx-sbx/dev-hook.sh"
-
 echo "[check] .nyx-sbx/share/zellij.kdl"
 compare_diff \
     "$PROJECT_DIR/.nyx-sbx/share/zellij.kdl" \
