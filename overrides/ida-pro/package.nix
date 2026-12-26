@@ -1,6 +1,6 @@
 {
     inputs, pkgs, lib, stdenv, fetchurl, fetchFromGitHub, writeText, dejavu_fonts, python3,
-    autoPatchelfHook, patchelf, nodejs, makeWrapper, makeDesktopItem, copyDesktopItems,
+    autoPatchelfHook, patchelf, nodejs, makeWrapper, makeDesktopItem, copyDesktopItems, symlinkJoin, writeShellScript,
     libGL, libx11, libxext, libxtst, glib, fontconfig, freetype, zlib, libxkbcommon, dbus, wayland,
     libxcb, xcb-util-cursor, libxcb-wm, libxcb-image, libxcb-keysyms, libxcb-render-util,
     overridesOpts ? {}, ...
@@ -174,8 +174,12 @@
             mainProgram = "ida";
         };
     };
-in (mkNixPak {
-    config = { sloth, ... }: {
+
+    sandboxed = (mkNixPak {
+    config = { sloth, ... }: let
+        # set by the entry point for --nyx-mount-cwd, /proc never has the fallback so its bind-try is skipped
+        mount_cwd = sloth.envOr "NYX_IDA_MOUNT_CWD" "/proc/nyx-ida-no-cwd";
+    in {
         # not through wrapPackage: its lndir output makes every file a symlink and nixpak's symlink rewrite
         # (launch.nix envOverrides) breaks on the unquoted paths of docs/gitbook/assets, which contain spaces
         app.package = ida-pro-unwrapped;
@@ -202,7 +206,7 @@ in (mkNixPak {
             bind.rw = [
                 [ (sloth.mkdir (sloth.concat [ (sloth.env "HOME") "/.nyx/app-fake-root/ida/" (sloth.env "HOME") ])) (sloth.env "HOME") ]
                 [ (sloth.mkdir (sloth.concat' sloth.runtimeDir "/nyx/ida")) "/tmp" ]
-            ] ++ lib.optional (work_dir != null) [ (sloth.mkdir work_dir) work_dir ];
+            ] ++ lib.optional (work_dir != null) [ (sloth.mkdir work_dir) work_dir ] ++ [ [ mount_cwd mount_cwd ] ];
 
             env = {
                 HOME = sloth.env "HOME";
@@ -214,4 +218,46 @@ in (mkNixPak {
             };
         };
     };
-}).config.env
+    }).config.env;
+
+    entry = writeShellScript "ida" /*bash*/ ''
+        printErr() {
+            printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+        }
+
+        die() {
+            printErr "$1"
+            exit 1
+        }
+
+        mount_cwd=0
+        args=()
+        for arg in "$@"; do
+            if [[ "$arg" == --nyx-mount-cwd ]]; then mount_cwd=1; else args+=("$arg"); fi
+        done
+
+        unset NYX_IDA_MOUNT_CWD
+        if (( mount_cwd )); then
+            cwd="$(pwd -P)" || die "couldn't resolve the working directory"
+            home="$(cd -- "$HOME" && pwd -P)" || die "couldn't resolve HOME"
+            [[ "$cwd" =~ ^/[^/]+/[^/]+ ]] || die "refusing to mount the root or a top-level directory: $cwd"
+            case "$cwd/" in
+                /nix/*|/proc/*|/sys/*|/dev/*|/run/*|/tmp/*|/etc/*|/boot/*) die "refusing to mount a system directory: $cwd" ;;
+            esac
+            [[ "$home/" == "$cwd/"* ]] && die "refusing to mount the home directory or a parent of it: $cwd"
+            [[ "$cwd" == /home/* && "$cwd" != /home/*/* ]] && die "refusing to mount a home directory: $cwd"
+            [[ "$cwd/" == "$home"/.* ]] && die "refusing to mount a dot directory of the home: $cwd"
+            export NYX_IDA_MOUNT_CWD="$cwd"
+        fi
+
+        exec ${sandboxed}/bin/ida "''${args[@]}"
+    '';
+in symlinkJoin {
+    inherit (sandboxed) name;
+    paths = [ sandboxed ];
+    postBuild = ''
+        rm "$out/bin/ida"
+        ln -s ${entry} "$out/bin/ida"
+    '';
+    meta = ida-pro-unwrapped.meta;
+}
