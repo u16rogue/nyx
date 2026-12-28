@@ -27,6 +27,7 @@
 
                 ".local/state/wireplumber" # volumes and default devices
                 ".nyx/sbx-shell" # @scripts/sbx-shell default context store
+                ".local/state/moonlight-serve" # sunshine web ui password
 
                 ".nyx/app-fake-root/firefox"
                 ".nyx/app-fake-root/monero-gui"
@@ -90,6 +91,7 @@
                 nyx.pkgs.git-log
                 nyx.pkgs.jj-push
                 nyx.pkgs.mkignore
+                nyx.pkgs.moonlight-serve
                 nyx.pkgs.nix-develop
                 nyx.pkgs.nix-pkgvercmp
                 nyx.pkgs.nix-sync-lock-from-nixos

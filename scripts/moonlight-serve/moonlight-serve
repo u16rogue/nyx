@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# gets a windows machine on the lan into this machine's moonlight: prints an `irm | iex` one-liner
+# that installs sunshine on windows, gives its web ui the credentials generated here and reports back.
+# this machine then asks for pairing with `moonlight pair` and windows answers with the pin through
+# sunshine's local api, nobody types one. the web ui password is generated once and persisted, the
+# setup url and the pin are new on every run. stays up until interrupted, any number of machines can be
+# set up one after another.
+
+set -o pipefail
+
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printWarn() {
+    printf '\033[37m[\033[93mwarn\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
+usage() {
+    cat << 'EOF'
+--------------------------------------------------------------------------------
+moonlight-serve [options]
+--------------------------------------------------------------------------------
+prints the firewall command for this machine and a powershell one-liner
+(irm | iex) to run in an administrator powershell on windows. it installs
+sunshine, sets the credentials of its web ui and pairs it with the moonlight
+of this machine, which opens its pairing window by itself. once that says
+completed the windows machine is in moonlight.
+
+a sunshine that's already installed is kept, but its web ui credentials are
+replaced by the ones generated here unless they already match.
+
+options:
+    --port <port>          port the setup script is served on (default: 2024)
+    --bind <ip>            address to bind to (default: all interfaces)
+    --host <host>          host/ip windows reaches this machine by, can be
+                           repeated (default: detected ips)
+    --moonlight <cmd>      moonlight to pair with (default: moonlight)
+    -h, --help
+--------------------------------------------------------------------------------
+EOF
+}
+
+# psQuote <string>: single quoted powershell literal
+psQuote() {
+    printf "'%s'" "${1//\'/\'\'}"
+}
+
+# the windows side is literal powershell, its values come from the line psSnippet puts in front.
+# curl.exe instead of Invoke-WebRequest for sunshine's api: its certificate is self signed, which
+# powershell 5 can only skip process wide. a request body goes through stdin, powershell 5 strips
+# the quotes of json passed as an argument
+ps_setup="$(cat << 'EOF'
+    $ProgressPreference = 'SilentlyContinue'
+    $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $elevated) { Write-Error 'installing and configuring sunshine needs an administrator powershell'; return }
+    $h = $hosts | Where-Object {
+        $c = [Net.Sockets.TcpClient]::new()
+        try { $c.ConnectAsync($_, $port).Wait(1500) -and $c.Connected } catch { $false } finally { $c.Dispose() }
+    } | Select-Object -First 1
+    if (-not $h) { Write-Error "none of $hosts is reachable on port $port, is moonlight-serve running and the firewall open?"; return }
+
+    $sunshine = Join-Path $env:ProgramFiles 'Sunshine\sunshine.exe'
+    if (-not (Test-Path $sunshine)) {
+        winget install --exact --id LizardByte.Sunshine --accept-source-agreements --accept-package-agreements
+        if (-not (Test-Path $sunshine)) { Write-Error 'sunshine install failed'; return }
+    }
+    $api = 'https://localhost:47990/api'
+    $auth = "${user}:$pass"
+    function Wait-Api($accept) {
+        for ($i = 0; $i -lt 30; $i++) {
+            $code = curl.exe -k -s -m 3 -o NUL -w '%{http_code}' -u $auth "$api/config"
+            if ($code -match $accept) { return $code }
+            Start-Sleep -Seconds 1
+        }
+    }
+    function ConvertFrom-ApiJson($text) {
+        try { ($text -join "`n") | ConvertFrom-Json } catch { $null }
+    }
+    if ((Get-Service SunshineService -ErrorAction SilentlyContinue).Status -ne 'Running') { Start-Service SunshineService }
+    if ((Wait-Api '^[1-5]') -ne '200') {
+        # the service only reads the credentials when it starts
+        & $sunshine --creds $user $pass *> $null
+        Restart-Service SunshineService
+        if ((Wait-Api '^200$') -ne '200') { Write-Error "sunshine's web ui on https://localhost:47990 didn't accept the credentials"; return }
+    }
+
+    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://${h}:$port/$token/ready" | Out-Null } catch { Write-Error "telling $h to pair failed: $_"; return }
+    Write-Host "sunshine is up, waiting for moonlight on $h to ask for pairing"
+    # sunshine lists the pairings waiting for a pin and wants the id of one with it. versions before
+    # that have no list and take the pin for whichever is waiting, they ignore the empty id
+    $paired = $false
+    $waited = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $paired -and $waited.Elapsed.TotalSeconds -lt 90) {
+        Start-Sleep -Seconds 1
+        $pending = ConvertFrom-ApiJson (curl.exe -k -s -f -m 3 -u $auth "$api/pin")
+        $ids = if ($pending -and ($pending.PSObject.Properties.Name -contains 'pairings')) { @($pending.pairings | ForEach-Object { $_.id }) } else { @('') }
+        foreach ($id in $ids) {
+            $body = @{ pin = $pin; name = $name; pairing_id = $id } | ConvertTo-Json -Compress
+            $res = ConvertFrom-ApiJson ($body | curl.exe -k -s -m 30 -u $auth -H 'Content-Type: application/json' --data-binary '@-' "$api/pin")
+            if ($res -and $res.status -eq $true) { $paired = $true }
+        }
+    }
+    if (-not $paired) { Write-Error "moonlight on $h didn't ask for pairing. if it says this machine is already paired there's nothing left to do, otherwise check its window and rerun this"; return }
+    Write-Host "paired, $env:COMPUTERNAME is in the moonlight of $h as soon as its window says completed"
+EOF
+)"
+
+# psSnippet: the windows setup, uses the globals resolved below
+psSnippet() {
+    local hosts_list='' h
+    for h in "${hosts[@]}"; do hosts_list+="${hosts_list:+,}$(psQuote "$h")"; done
+    cat << EOF
+# moonlight-serve setup: installs sunshine, sets the credentials of its web ui and pairs it with
+# the moonlight of the machine serving this. run it in an administrator powershell. safe to rerun.
+& {
+    \$hosts = @($hosts_list); \$port = $port; \$token = '$token'; \$user = $(psQuote "$user"); \$pass = $(psQuote "$pass"); \$pin = '$pin'; \$name = $(psQuote "$name")
+$ps_setup
+}
+EOF
+}
+
+# httpHandle: one http request on stdin/stdout, run by socat per connection. serves the setup
+# script and takes the `ready` of a windows machine, whose address goes to the main loop
+httpHandle() {
+    local method path _
+    read -r -t 5 method path _ || exit 0
+    local line
+    while read -r -t 5 line && [[ -n "${line%$'\r'}" ]]; do :; done
+
+    local status="404 Not Found" body="not found"
+    if [[ "$method" == GET && "$path" == "/$MOONLIGHT_SERVE_TOKEN/setup.txt" ]]; then
+        printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' "$(wc -c < "$MOONLIGHT_SERVE_DIR/setup.txt")"
+        cat -- "$MOONLIGHT_SERVE_DIR/setup.txt"
+        exit 0
+    fi
+    if [[ "$method" == GET && "$path" == "/$MOONLIGHT_SERVE_TOKEN/ready" && "${SOCAT_PEERADDR:-}" =~ ^[0-9.]+$ ]]; then
+        printf '%s\n' "$SOCAT_PEERADDR" > "$MOONLIGHT_SERVE_DIR/ready"
+        status="200 OK"
+        body="ok"
+    fi
+    printf 'HTTP/1.1 %s\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$status" "${#body}" "$body"
+}
+
+port="2024"
+bind=
+user="moonlight"
+moonlight="moonlight"
+hosts=()
+
+args=("$@")
+while (( $# )); do
+    case "$1" in
+        --port) port="${2:?--port needs a value}"; shift 2 ;;
+        --bind) bind="${2:?--bind needs a value}"; shift 2 ;;
+        --host) hosts+=("${2:?--host needs a value}"); shift 2 ;;
+        --moonlight) moonlight="${2:?--moonlight needs a value}"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; die "unknown option $1" ;;
+    esac
+done
+
+[[ "$port" =~ ^[0-9]+$ ]] || die "invalid port $port"
+name="$(uname -n 2> /dev/null || echo moonlight)"
+
+# the pairing has to land in the host's moonlight, checked before windows is touched
+if [[ -n "${NYX_SBX_ID:-}" ]]; then die "this is a sandbox, run moonlight-serve on the host"; fi
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then die "XDG_RUNTIME_DIR isn't set, run this from your desktop session"; fi
+if ! command -v "$moonlight" &> /dev/null; then die "$moonlight is required, pass another one with --moonlight"; fi
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+missing_cmds=()
+missing_pkgs=()
+if ! command -v "socat" &> /dev/null; then missing_cmds+=("socat"); missing_pkgs+=("nixpkgs#socat"); fi
+if (( ${#missing_cmds[@]} )); then
+    if [[ -n "${_SOFTDEPS_REEXEC:-}" ]]; then die "still missing after nix shell: ${missing_cmds[*]}"; fi
+    if ! command -v "nix" &> /dev/null; then die "missing dependencies, please install: ${missing_cmds[*]}"; fi
+    printWarn "missing ${missing_cmds[*]}, rerunning in a nix shell"
+    _SOFTDEPS_REEXEC=1 exec nix --extra-experimental-features 'nix-command flakes' shell --inputs-from "$script_dir" "${missing_pkgs[@]}" --command "${BASH_SOURCE[0]}" "${args[@]}"
+fi
+
+# secretRead <name> <bytes>: a random secret persisted in the state dir, generated on first use
+secretRead() {
+    local file="${XDG_STATE_HOME:-$HOME/.local/state}/moonlight-serve/$1"
+    if [[ ! -s "$file" ]]; then
+        mkdir -p -- "$(dirname -- "$file")" || die "failed to create $(dirname -- "$file")"
+        ( umask 077 && head -c "$2" /dev/urandom | base64 | tr -d '/+=\n' > "$file" ) || die "failed to create $file"
+        printLog "generated a new $1 in $file"
+    fi
+    local secret
+    secret="$(< "$file")"
+    [[ -n "$secret" ]] || die "failed to read $file"
+    printf '%s' "$secret"
+}
+
+pass="$(secretRead pass 24)" || exit 1
+token="$(head -c 18 /dev/urandom | base64 | tr -d '/+=\n')" || die "failed to generate a token"
+pin="$(od -An -N2 -tu2 /dev/urandom)" || die "failed to generate a pin"
+pin="$(printf '%04d' "$(( pin % 10000 ))")"
+
+if (( ! ${#hosts[@]} )) && [[ -n "$bind" && "$bind" != 0.0.0.0 ]]; then hosts=("$bind"); fi
+if (( ! ${#hosts[@]} )) && command -v "ip" &> /dev/null; then
+    mapfile -t hosts < <(ip -4 -o addr show scope global 2> /dev/null | awk '{ split($4, a, "/"); print a[1] }')
+fi
+if (( ! ${#hosts[@]} )); then
+    hosts=("$(uname -n 2> /dev/null || echo localhost)")
+    printWarn "couldn't detect any ip, using ${hosts[0]}, pass --host if windows can't resolve it"
+fi
+
+# the setup script holds the password and the pin so it lives in a private temp dir behind a random
+# url, `.txt` so it's served as text/plain which irm hands to iex as a string
+setup_dir="$(mktemp -d)" || die "failed to create a temp dir for the setup script"
+server_pid=
+cleanup() {
+    if [[ -n "$server_pid" ]]; then kill "$server_pid" 2> /dev/null; fi
+    rm -rf -- "$setup_dir"
+}
+trap cleanup EXIT
+psSnippet > "$setup_dir/setup.txt" || die "failed to write the setup script"
+
+# opened read write so a handler never blocks on it and reading it never ends
+mkfifo -- "$setup_dir/ready" || die "failed to create $setup_dir/ready"
+exec {ready}<> "$setup_dir/ready" || die "failed to open $setup_dir/ready"
+
+export MOONLIGHT_SERVE_DIR="$setup_dir" MOONLIGHT_SERVE_TOKEN="$token"
+export -f httpHandle
+socat "TCP4-LISTEN:$port,fork,reuseaddr${bind:+,bind=$bind}" "EXEC:bash -c httpHandle" &
+server_pid=$!
+sleep 0.5
+kill -0 "$server_pid" 2> /dev/null || die "serving on ${bind:-0.0.0.0}:$port failed, is the port taken?"
+
+printf '\n\033[1mnixos firewall\033[0m (temporary, gone on the next firewall reload)\n' >&2
+printf '    sudo nixos-firewall-tool open tcp %s\n' "$port" >&2
+printf '    sudo nixos-firewall-tool reset    # to close it again\n' >&2
+printf '\n\033[1mwindows\033[0m (paste into an administrator powershell)\n' >&2
+for h in "${hosts[@]}"; do printf '    irm http://%s:%s/%s/setup.txt | iex\n' "$h" "$port" "$token"; done
+if (( ${#hosts[@]} > 1 )); then printf '    (one per detected ip, pick the one windows can reach)\n' >&2; fi
+printf '\n' >&2
+printLog "setup on ${bind:-0.0.0.0}:$port, waiting for a windows machine. ctrl+c once every machine is paired"
+
+while :; do
+    kill -0 "$server_pid" 2> /dev/null || die "the setup server stopped"
+    windows_ip=
+    read -r -t 2 -u "$ready" windows_ip || continue
+    printLog "$windows_ip has sunshine ready, pairing. confirm moonlight's window once it says completed"
+    if ! "$moonlight" pair "$windows_ip" --pin "$pin" < /dev/null; then
+        printWarn "$moonlight pair $windows_ip failed"
+        continue
+    fi
+    printLog "moonlight is done with $windows_ip"
+done
