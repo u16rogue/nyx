@@ -11,53 +11,54 @@
         fi
     '';
 
-    opencode-release = let
-        lock = import ./lock.nix;
-        asset = lock.assets.${stdenv.hostPlatform.system}
-            or (throw "opencode: lock.nix has no release asset for ${stdenv.hostPlatform.system}");
-    in stdenv.mkDerivation {
-        pname = "opencode";
-        inherit (lock) version;
-        src = fetchurl { inherit (asset) url hash; };
-        sourceRoot = ".";
+    opencode-release = (
+        let
+            lock = import ./lock.nix;
+            asset = lock.assets.${stdenv.hostPlatform.system}
+                or (throw "opencode: lock.nix has no release asset for ${stdenv.hostPlatform.system}");
+        in stdenv.mkDerivation {
+            pname = "opencode";
+            inherit (lock) version;
+            src = fetchurl { inherit (asset) url hash; };
+            sourceRoot = ".";
 
-        nativeBuildInputs = [ patchelf makeBinaryWrapper installShellFiles ];
-        dontConfigure = true;
-        dontBuild = true;
-        dontStrip = true; # bun single-file executables keep their bundle appended to the ELF, stripping destroys it
+            nativeBuildInputs = [ patchelf makeBinaryWrapper installShellFiles ];
+            dontConfigure = true;
+            dontBuild = true;
+            dontStrip = true; # bun single-file executables keep their bundle appended to the ELF, stripping destroys it
 
-        # mirrors the wrapper of nixpkgs' opencode
-        installPhase = ''
-            runHook preInstall
-            install -Dm755 opencode $out/bin/opencode
-            # only links against glibc, so the interpreter is all that needs fixing
-            patchelf --set-interpreter "$(cat $NIX_CC/nix-support/dynamic-linker)" $out/bin/opencode
-            wrapProgram $out/bin/opencode \
-                --set OPENCODE_DISABLE_AUTOUPDATE true \
-                --suffix PATH : ${lib.makeBinPath [ ripgrep ]} \
-                --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ stdenv.cc.cc wayland ]}
-            runHook postInstall
-        '';
+            # mirrors the wrapper of nixpkgs' opencode
+            installPhase = ''
+                runHook preInstall
+                install -Dm755 opencode $out/bin/opencode
+                # only links against glibc, so the interpreter is all that needs fixing
+                patchelf --set-interpreter "$(cat $NIX_CC/nix-support/dynamic-linker)" $out/bin/opencode
+                wrapProgram $out/bin/opencode \
+                    --set OPENCODE_DISABLE_AUTOUPDATE true \
+                    --suffix PATH : ${lib.makeBinPath [ ripgrep ]} \
+                    --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ stdenv.cc.cc wayland ]}
+                runHook postInstall
+            '';
 
-        postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
-            # opencode creates $TMPDIR/opencode, which collides with the unpacked binary in the build dir
-            export HOME="$(mktemp -d)" TMPDIR="$(mktemp -d)"
-            installShellCompletion --cmd opencode \
-                --bash <($out/bin/opencode --completions bash) \
-                --zsh <($out/bin/opencode --completions zsh) \
-                --fish <($out/bin/opencode --completions fish)
-        '';
+            postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+                # opencode creates $TMPDIR/opencode, which collides with the unpacked binary in the build dir
+                export HOME="$(mktemp -d)" TMPDIR="$(mktemp -d)"
+                installShellCompletion --cmd opencode \
+                    --bash <($out/bin/opencode --completions bash) \
+                    --zsh <($out/bin/opencode --completions zsh) \
+                    --fish <($out/bin/opencode --completions fish)
+            '';
 
-        meta = {
-            inherit (opencode.meta) description homepage license;
-            changelog = "https://github.com/anomalyco/opencode/releases/tag/v${lock.version}";
-            sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
-            platforms = builtins.attrNames lock.assets;
-            mainProgram = "opencode";
-        };
-    };
-
-    source = overridesOpts.source or "release";
+            meta = {
+                inherit (opencode.meta) description homepage license;
+                changelog = "https://github.com/anomalyco/opencode/releases/tag/v${lock.version}";
+                sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
+                platforms = builtins.attrNames lock.assets;
+                mainProgram = "opencode";
+            };
+        }
+    );
+    source = overridesOpts.source or "nixpkgs";
     base = {
         release = opencode-release;
         nixpkgs = opencode;
@@ -81,8 +82,7 @@ in inputs.wrappers.lib.wrapPackage {
                 description = "Points at what to use instead of solving it, verifies what it says and stays short";
                 mode = "primary";
                 system = builtins.readFile ./agents/mentor.md;
-                # the code is the user's to write, shell stays allowed for throwaway experiments
-                permissions = [ { action = "edit"; resource = "*"; effect = "deny"; } ];
+                permissions = [ { action = "edit"; resource = "*"; effect = "deny"; } ]; # the code is the user's to write, shell stays allowed for throwaway experiments
             };
         })
         (setDefault "OPENCODE_CLI_CONFIG_CONTENT" {
