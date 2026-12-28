@@ -46,9 +46,11 @@ $prog_name [...args] <mode> [...mode args]
     scan-coverables [id|ctxlink]
         list the topmost directories under the working directory that hold
         nothing belonging to the repo (tracked or unignored files, via git or
-        jj) and whether the context's covers hide them: covered, partial
-        (only inner covers) or uncovered. defaults to the working-directory
-        ctxlink. also warns about covers that hide repo paths.
+        jj) and what covers them: schema (the flake's sbxShell.covers, as
+        written now, approved or not), context (mcover) or uncovered, which
+        also names covers further inside. defaults to the working-directory
+        ctxlink. when both cover a directory the one nix-develop uses is
+        shown. also warns about covers that hide repo paths.
     nix-develop|nd [fragment] [-- shell args...]
         enter the current ctxlink's sandbox with the local flake's devshell
         (fragment defaults to 'default'). requires flake.nix and the same
@@ -749,12 +751,36 @@ modeOf_scanCoverables() {
     fi
     local context_id
     context_id="$(resolveContextSelector "${2:-.}")" || exit 1
-    local -A covers=()
-    readCoverRegistrations "$NYX_SBX_SHELL_DIR/$context_id/cover" covers || exit 1
+    local context_path="$NYX_SBX_SHELL_DIR/$context_id"
     local -A repo_paths=()
     repoPathsRead repo_paths || exit 1
 
-    local scan_status=0
+    local scan_status=0 schema_mode='' description=''
+    # The context's root keeps nix's fetcher and eval caches between scans.
+    dirPathCreate "$context_path/fs-root/$HOME" || exit 1
+    if ! flakeDescriptionEval "$context_path/fs-root" "" "" description \
+        || { [[ -n "$description" && "$(jq -r .mode <<< "$description")" != ignore ]] && ! description="$(flakeDescriptionResolve "$description")"; }; then
+        printWarn "the flake's sbxShell can't be used, its covers are missing from this list"
+        description=
+        scan_status=1
+    fi
+    [[ -n "$description" ]] && schema_mode="$(jq -r .mode <<< "$description")"
+
+    local cover_target
+    local -A context_covers=() cover_sources=()
+    readCoverRegistrations "$context_path/cover" context_covers || exit 1
+    for cover_target in "${!context_covers[@]}"; do
+        cover_sources["$cover_target"]=context
+    done
+    if [[ "$schema_mode" == enforce || "$schema_mode" == apply ]]; then
+        local -a schema_covers=()
+        mapfile -d '' -t schema_covers < <(jq -j '.covers[] | ., "\u0000"' <<< "$description")
+        for cover_target in "${schema_covers[@]}"; do
+            [[ "$schema_mode" == apply && -n "${cover_sources[$cover_target]:-}" ]] && continue
+            cover_sources["$cover_target"]=schema
+        done
+    fi
+
     local -a candidates=() pending=("$PWD")
     while (( ${#pending[@]} > 0 )); do
         local directory="${pending[-1]}"
@@ -775,41 +801,52 @@ modeOf_scanCoverables() {
         done
     done
 
-    local cover_target
-    for cover_target in "${!covers[@]}"; do
+    for cover_target in "${!cover_sources[@]}"; do
         if [[ "$cover_target" == "$PWD/"* && -n "${repo_paths[${cover_target#"$PWD/"}]:-}" ]]; then
-            printWarn "cover hides repo paths: ${cover_target#"$PWD/"}"
+            printWarn "${cover_sources[$cover_target]} cover hides repo paths: ${cover_target#"$PWD/"}"
         fi
     done
 
     (( ${#candidates[@]} == 0 )) && { printLog "no directories outside the repo"; exit "$scan_status"; }
     mapfile -d '' -t candidates < <(printf '%s\0' "${candidates[@]}" | LC_ALL=C sort -z)
-    local candidate uncovered_count=0
+    local candidate uncovered_count=0 context_count=0
     for candidate in "${candidates[@]}"; do
-        local covered_by=''
+        local covered_by='' source=uncovered
         local -a inner_covers=()
-        for cover_target in "${!covers[@]}"; do
+        for cover_target in "${!cover_sources[@]}"; do
             if [[ "$candidate" == "$cover_target" || "$candidate" == "$cover_target/"* ]]; then
+                # Enforced, a context cover isn't mounted, however deep it is.
+                if [[ "$schema_mode" == enforce && -n "$covered_by" && "${cover_sources[$cover_target]}" != "$source" ]]; then
+                    [[ "$source" == schema ]] && continue
+                elif (( ${#cover_target} <= ${#covered_by} )); then
+                    continue
+                fi
                 covered_by="$cover_target"
+                source="${cover_sources[$cover_target]}"
             elif [[ "$cover_target" == "$candidate/"* ]]; then
-                inner_covers+=("${cover_target#"$PWD/"}")
+                inner_covers+=("${cover_target#"$PWD/"} by ${cover_sources[$cover_target]}")
             fi
         done
 
-        local relative="${candidate#"$PWD/"}"
-        if [[ "$covered_by" == "$candidate" ]]; then
-            printf 'covered    %s\n' "$relative"
-        elif [[ -n "$covered_by" ]]; then
-            printf 'covered    %s (by %s)\n' "$relative" "${covered_by#"$PWD/"}"
-        elif (( ${#inner_covers[@]} > 0 )); then
-            printf 'partial    %s (inner: %s)\n' "$relative" "${inner_covers[*]}"
+        local note=''
+        if [[ -z "$covered_by" ]]; then
             ((uncovered_count += 1))
+            (( ${#inner_covers[@]} > 0 )) && note="$(printf ', %s' "${inner_covers[@]}")" && note=" (inner: ${note#, })"
         else
-            printf 'uncovered  %s\n' "$relative"
-            ((uncovered_count += 1))
+            [[ "$source" == context ]] && ((context_count += 1))
+            [[ "$covered_by" != "$candidate" ]] && note=" (by ${covered_by#"$PWD/"})"
         fi
+        printf '%-9s  %s%s\n' "$source" "${candidate#"$PWD/"}" "$note"
     done
-    (( uncovered_count > 0 )) && printLog "$uncovered_count not fully covered; cover one with \`$prog_name mcover --move . <path>\`"
+
+    if [[ "$schema_mode" == enforce ]] && (( context_count > 0 )); then
+        printWarn "the flake's sbxShell is enforced, nix-develop leaves the $context_count covered by context uncovered"
+    fi
+    if (( uncovered_count > 0 )); then
+        local advice="cover one with \`$prog_name mcover --move . <path>\`"
+        [[ -n "$schema_mode" && "$schema_mode" != ignore ]] && advice="add them to sbxShell.covers in flake.nix"
+        printLog "$uncovered_count uncovered; $advice"
+    fi
     exit "$scan_status"
 };
 
