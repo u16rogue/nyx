@@ -1,5 +1,5 @@
-{ writeShellApplication, coreutils, jq, openssh, rage, ... }: writeShellApplication {
+{ writeShellApplication, coreutils, jq, openssh, rage, syncthing, ... }: writeShellApplication {
     name = "nyx";
-    runtimeInputs = [ coreutils jq openssh rage ];
+    runtimeInputs = [ coreutils jq openssh rage syncthing ];
     text = builtins.readFile ./nyx;
 }

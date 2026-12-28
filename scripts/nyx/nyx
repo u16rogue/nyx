@@ -37,6 +37,10 @@ printHelp() {
         hostname
         * path [optional] - defaults to \`/persist/etc/ssh\`
         * hostname [optional] - overrides the detected hostname
+    host-syncthing-keygen [hostname]
+        Generate a Syncthing identity in nyx attr form for the
+        \`nyx.nixos.hosts.<hostname>.syncthing\` entry. The private key is only
+        printed encrypted for the registered public key of the host.
     user-make-secret [user]
         Encrypt stdin for every host to which the user is assigned. The
         armored age ciphertext is printed to stdout.
@@ -418,12 +422,65 @@ modeUserMakeSecret() {
     rage "${rage_args[@]}"
 }
 
+modeHostSyncthingKeygen() {
+    assertCommands "nix" "rage" "syncthing" "mktemp" "rm"
+    assertInNyxCwd
+
+    local host="${1:-}"
+    if [[ -z "$host" ]]; then
+        printErr "missing hostname"
+        exit 1
+    fi
+
+    local pub
+    if ! pub="$(nix eval --raw ".#nyx.nixos.hosts.\"$host\".keys.pub" 2>/dev/null)"; then
+        printErr "failed to evaluate the public key of host '$host'"
+        exit 1
+    fi
+
+    # The plaintext key must only ever touch memory
+    local tmp_dir
+    if ! tmp_dir="$(mktemp -d -p /dev/shm)"; then
+        printErr "failed to create a temporary directory in /dev/shm"
+        exit 1
+    fi
+    # shellcheck disable=SC2064
+    trap "rm -rf -- '$tmp_dir'" EXIT
+
+    local id
+    if ! syncthing generate --home "$tmp_dir" > /dev/null 2>&1 || ! id="$(syncthing device-id --home "$tmp_dir")"; then
+        printErr "failed to generate a syncthing identity"
+        exit 1
+    fi
+
+    local key_age
+    if ! key_age="$(rage -e -a -r "$pub" < "$tmp_dir/key.pem")"; then
+        printErr "failed to encrypt the syncthing key"
+        exit 1
+    fi
+
+    local indent="                "
+    local cert
+    cert="$(< "$tmp_dir/cert.pem")"
+    echo \
+"        syncthing = {
+            id = \"$id\";
+            cert = ''
+$indent${cert//$'\n'/$'\n'$indent}
+            '';
+            key.age = ''
+$indent${key_age//$'\n'/$'\n'$indent}
+            '';
+        };"
+}
+
 case "${1:-}" in
     host-keygen) modeHostKeygen "${@:2}";;
     host-prk-enc) modeHostPrkEnc "${@:2}";;
     host-keys-match-check) modeHostKeysMatchCheck "${@:2}";;
     host-nyx-validate-sk) modeHostNyxValidateSk "${@:2}";;
     host-apply-keys) modeHostApplyKeys "${@:2}";;
+    host-syncthing-keygen) modeHostSyncthingKeygen "${@:2}";;
     user-make-secret) modeUserMakeSecret "${@:2}";;
     *)
         # help mode is handled early.

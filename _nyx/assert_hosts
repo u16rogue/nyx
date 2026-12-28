@@ -14,6 +14,8 @@ set -o pipefail
 #   * `keys.prv.age` is an age armored encrypted file (as produced by
 #     `nyx host-prk-enc`)
 #   * each user password is encrypted for exactly the hosts assigned to it
+#   * a syncthing identity has the id of its certificate and a key encrypted for
+#     exactly its host, and devices outside of nyx have a well formed id
 
 FLAG_FAIL=0
 COUNT_OK=0
@@ -146,6 +148,28 @@ ssh_recipient_tag() {
     printf '%s=' "$digest" | base64 --decode | head --bytes 4 | base64 | tr -d '=\n'
 }
 
+# Prints the recipient tags of the armored age file on stdin, fails on anything but ssh-ed25519 recipients
+age_recipient_tags() {
+    grep -v -- '^-----' |
+        base64 --decode |
+        awk '
+            $0 == "age-encryption.org/v1" { saw_header = 1; parsing_header = 1; next }
+            parsing_header && /^--- / { separator = 1; parsing_header = 0; next }
+            parsing_header && /^-> / {
+                if ($2 == "ssh-ed25519" && NF == 4) {
+                    print $3
+                # age emits GREASE recipient stanzas to keep implementations
+                # from ossifying around only the recipient types we use.
+                # Their type is random printable characters ending in `-grease`.
+                } else if ($2 !~ /-grease$/) {
+                    exit 1
+                }
+            }
+            END { if (!saw_header || !separator) exit 1 }
+        ' |
+        LC_ALL=C sort
+}
+
 assert_user_password_recipients() {
     local username="$1"
     local password="$2"
@@ -189,26 +213,7 @@ assert_user_password_recipients() {
     expected_recipients="$(LC_ALL=C sort <<< "$expected_recipients")"
     expected_tags="$(awk -F '\t' '{ print $2 }' <<< "$expected_recipients" | LC_ALL=C sort)"
 
-    if ! actual_tags="$(
-        printf '%s\n' "$password_body" |
-            base64 --decode |
-            awk '
-                $0 == "age-encryption.org/v1" { saw_header = 1; parsing_header = 1; next }
-                parsing_header && /^--- / { separator = 1; parsing_header = 0; next }
-                parsing_header && /^-> / {
-                    if ($2 == "ssh-ed25519" && NF == 4) {
-                        print $3
-                    # age emits GREASE recipient stanzas to keep implementations
-                    # from ossifying around only the recipient types we use.
-                    # Their type is random printable characters ending in `-grease`.
-                    } else if ($2 !~ /-grease$/) {
-                        exit 1
-                    }
-                }
-                END { if (!saw_header || !separator) exit 1 }
-            ' |
-            LC_ALL=C sort
-    )"; then
+    if ! actual_tags="$(age_recipient_tags <<< "$password_body")"; then
         report_err "user '$username' password has an invalid or unsupported age recipient header."
         return 1
     fi
@@ -239,6 +244,91 @@ assert_user_password_recipients() {
     [[ "$has_mismatch" -eq 0 ]] || return 1
 
     report_ok "user '$username' password recipients"
+}
+
+# A device ID is the base32 sha256 of the DER certificate, in 4 groups of 13 characters with a check character each
+syncthing_id_from_hash() {
+    local hash="$1"
+    local id=
+
+    local i
+    for ((i = 0; i < 52; i += 13)); do
+        local alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        local group="${hash:i:13}"
+        local factor=1
+        local sum=0
+
+        local j
+        for ((j = 0; j < 13; j++)); do
+            local prefix="${alphabet%%"${group:j:1}"*}"
+            local addend=$((factor * ${#prefix}))
+            sum=$((sum + addend / 32 + addend % 32))
+            factor=$((3 - factor))
+        done
+
+        id+="$group${alphabet:(32 - sum % 32) % 32:1}"
+    done
+
+    sed 's/.\{7\}/&-/g; s/-$//' <<< "$id"
+}
+
+syncthing_id_from_cert() {
+    local digest
+    if ! digest="$(grep -v -- '^-----' <<< "$1" | base64 --decode 2>/dev/null | sha256sum)"; then
+        return 1
+    fi
+
+    digest="${digest%% *}"
+    syncthing_id_from_hash "$(printf '%s' "${digest^^}" | basenc --base16 --decode | base32 | tr -d '=\n')"
+}
+
+assert_syncthing_identity() {
+    local host="$1"
+    local syncthing_json="$2"
+    local public_key="$3"
+
+    local cert_id
+    if ! cert_id="$(syncthing_id_from_cert "$(jq -r '.cert' <<< "$syncthing_json")")"; then
+        report_err "host '$host' syncthing.cert is not a valid certificate."
+        return 1
+    fi
+
+    if [[ "$(jq -r '.id' <<< "$syncthing_json")" != "$cert_id" ]]; then
+        report_err "host '$host' syncthing.id does not match syncthing.cert, expected '$cert_id'."
+        return 1
+    fi
+
+    local expected_tag
+    if ! expected_tag="$(ssh_recipient_tag "$public_key")"; then
+        report_err "failed to derive the expected syncthing key recipient for host '$host'."
+        return 1
+    fi
+
+    local actual_tags
+    if ! actual_tags="$(jq -r '.key.age' <<< "$syncthing_json" | age_recipient_tags)"; then
+        report_err "host '$host' syncthing.key.age has an invalid or unsupported age recipient header."
+        return 1
+    fi
+
+    if [[ "$actual_tags" != "$expected_tag" ]]; then
+        report_err "host '$host' syncthing.key.age is not encrypted for exactly its keys.pub. Regenerate it with 'nyx host-syncthing-keygen $host'."
+        return 1
+    fi
+
+    report_ok "host '$host' syncthing identity"
+}
+
+assert_syncthing_device() {
+    local name="$1"
+    local id="$2"
+    local plain="${id//-/}"
+
+    if [[ "$id" != "$(syncthing_id_from_hash "${plain:0:13}${plain:14:13}${plain:28:13}${plain:42:13}")" ]]; then
+        report_err "syncthing device '$name' has a mistyped id, its check characters don't match."
+        return 1
+    fi
+
+    report_ok "syncthing device '$name' id"
 }
 
 assert_host_hostname() {
@@ -313,7 +403,7 @@ HOST_USERS_JSON=
 USERS_JSON=
 CONFIGS_JSON=
 
-if ! HOSTS_JSON="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.nixos.hosts" --apply 'builtins.mapAttrs (_: host: { inherit (host) keys; users = builtins.map (user: { inherit (user) name; }) host.users; })')"; then
+if ! HOSTS_JSON="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.nixos.hosts" --apply 'builtins.mapAttrs (_: host: { inherit (host) keys; syncthing = if host.syncthing.id == null then null else { inherit (host.syncthing) id cert key; }; users = builtins.map (user: { inherit (user) name; }) host.users; })')"; then
     echo "[err] failed to evaluate nyx.nixos.hosts." >&2
     exit 1
 fi
@@ -398,6 +488,10 @@ while IFS= read -r host; do
     else
         assert_prv_key "$host" "$(jq -c --arg h "$host" '.[$h].keys.prv' <<< "$HOSTS_JSON")"
     fi
+
+    if jq -e --arg h "$host" '.[$h].syncthing != null' <<< "$HOSTS_JSON" > /dev/null; then
+        assert_syncthing_identity "$host" "$(jq -c --arg h "$host" '.[$h].syncthing' <<< "$HOSTS_JSON")" "$(jq -r --arg h "$host" '.[$h].keys.pub' <<< "$HOSTS_JSON")"
+    fi
 done <<< "$ALL_HOSTS"
 
 while IFS= read -r username; do
@@ -406,6 +500,18 @@ while IFS= read -r username; do
     echo "[user] $username"
     assert_user_password_recipients "$username" "$(jq -r --arg u "$username" '.[$u].password' <<< "$USERS_JSON")"
 done < <(jq -r 'keys[]' <<< "$USERS_JSON")
+
+if ! SYNCTHING_DEVICES_JSON="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.syncthing.devices" --apply 'builtins.mapAttrs (_: device: device.id)')"; then
+    echo "[err] failed to evaluate nyx.syncthing.devices." >&2
+    exit 1
+fi
+
+while IFS=$'\t' read -r name id; do
+    [[ -z "$name" ]] && continue
+
+    echo "[syncthing device] $name"
+    assert_syncthing_device "$name" "$id"
+done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<< "$SYNCTHING_DEVICES_JSON")
 
 echo "[info] final result: $COUNT_OK ok, $COUNT_WARN warnings, $COUNT_ERR errors"
 

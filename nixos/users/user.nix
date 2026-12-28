@@ -62,11 +62,17 @@
             ];
         };
 
+        syncthing.folders.keepass = {
+            path = "documents/keepass";
+            versioning = { type = "staggered"; params.maxAge = "31536000"; };
+        };
+
         host-configuration = { self, ... }: {
             imports = with self.modules.nixos; [
                 pipewire
                 gpg-agent
                 hyprland-prerequisites
+                svc-syncthing
             ];
         };
 

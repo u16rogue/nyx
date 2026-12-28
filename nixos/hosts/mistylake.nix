@@ -49,6 +49,38 @@
             };
         };
 
+        syncthing = {
+            id = "E4LLVL5-I2P3LJY-O6ON6VN-A6W7OZY-NU7E6DT-IPMRHQG-VC2AAF7-UX7EYAQ";
+            cert = ''
+                -----BEGIN CERTIFICATE-----
+                MIIBoDCCAVKgAwIBAgIJAOmi3/gMoVVRMAUGAytlcDBKMRIwEAYDVQQKEwlTeW5j
+                dGhpbmcxIDAeBgNVBAsTF0F1dG9tYXRpY2FsbHkgR2VuZXJhdGVkMRIwEAYDVQQD
+                EwlzeW5jdGhpbmcwHhcNMjYxMjI4MDAwMDAwWhcNNDYxMjIzMDAwMDAwWjBKMRIw
+                EAYDVQQKEwlTeW5jdGhpbmcxIDAeBgNVBAsTF0F1dG9tYXRpY2FsbHkgR2VuZXJh
+                dGVkMRIwEAYDVQQDEwlzeW5jdGhpbmcwKjAFBgMrZXADIQDyUnBdM54U6QVqf/UH
+                qh8q++heOECyWYXsNc1XhBV7VaNVMFMwDgYDVR0PAQH/BAQDAgWgMB0GA1UdJQQW
+                MBQGCCsGAQUFBwMBBggrBgEFBQcDAjAMBgNVHRMBAf8EAjAAMBQGA1UdEQQNMAuC
+                CXN5bmN0aGluZzAFBgMrZXADQQAWrlK7zHh3sc0QmZP7wq/ZeMJZXzn2QJZxxiVz
+                ZssWGo7dc/hSH4Id0RsUeuO/D0XXWl9NDi+emiZ7SbvoNB0H
+                -----END CERTIFICATE-----
+            '';
+            key.age = ''
+                -----BEGIN AGE ENCRYPTED FILE-----
+                YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNzaC1lZDI1NTE5IGwxamN3ZyAyTlZi
+                MVh0eUVkcUtLbVY2eFp6WTNNd01iQmthekFaYTd1cUo1cGh2SjFZCmhlTHdaQis4
+                aDM5OWNmYWxSVWIvU0xPWkJDekc0TVowT1hxTUpjemo3clkKLT4gWk96ZmVsJ28t
+                Z3JlYXNlIDNlTUJHRTwgViZoIGg0NHQmPCBCIkYpPTZZCkxaZWwrd212RWUzYjQ2
+                YnRXMTlHTnJkZkQzeXhpaFNSM2FGR2dJZ05XdUxveUFPdkpRb05pZjlzSHEyNWFz
+                Yi8KanpCNDZjbGllVjUxaTJuS3dibkp1WkMvMDlQUm9uYXhFcFF6dTRJMnEwWVRQ
+                YVBVV3RDVy8rUFc5R1dTNlV2VQpHMjgKLS0tIDBDUWFlMjhPSWpyaWdRRWYyNGJN
+                VFhSeXFSSG5STTVKejdpSEtPaE9JNUUKJrEPCupMj2gH+G+XHWsxARviJUJNK6Ia
+                bCDSgdHsfOJkaKgQEnLGhJEIy0jEB19qH/a22F1yFBtuRnax2wljYz3rAe68PBFD
+                X6ErSwiFfqtpGTVQaF92VGrf0bDO2IPRgPizk9/wwjnoyjL2P9ieAhevl+LU5QSO
+                PFbtKALtxY6VRAwmv5dzzQjqECnuj6GGc5v+NWpMZQ==
+                -----END AGE ENCRYPTED FILE-----
+            '';
+        };
+
         ephemeralfs.preserve = {
             directories = [
                 # System state
@@ -85,6 +117,8 @@
 
             environment.systemPackages = [
             ];
+
+            services.syncthing.openDefaultPorts = true;
 
             system.stateVersion = "25.11";
             boot.initrd.availableKernelModules = [ "xhci_pci" "ahci" "nvme" "usbhid" "usb_storage" "sd_mod" ];

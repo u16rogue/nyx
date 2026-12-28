@@ -98,6 +98,12 @@
                         assertion = builtins.all (monitor: (monitor.id == null) != (monitor.edid == null)) (builtins.attrValues nyxhost.monitors);
                         message = "nyx host '${hostname}' monitors must set exactly one of `id` or `edid`.";
                     }
+                    {
+                        assertion = let
+                            folders = lib.foldl' (folders: nyxhost_user: folders // nyxhost_user.syncthing.folders) {} nyxhost.users // nyxhost.syncthing.folders;
+                        in builtins.any (folder: folder.enable) (builtins.attrValues folders) -> config.services.syncthing.enable;
+                        message = "nyx host '${hostname}' has syncthing folders but does not import the `svc-syncthing` module.";
+                    }
                 ];
             })
             # Host users host configuration
@@ -169,7 +175,46 @@
         ];
     });
 
-    options.nyx.nixos = {
+    options.nyx.syncthing.devices = lib.mkOption {
+        description = "Syncthing devices that are not nyx hosts, such as phones.";
+        type = lib.types.attrsOf (lib.types.submodule {
+            options.id = lib.mkOption {
+                description = "Syncthing device ID.";
+                type = lib.types.strMatching "^([A-Z2-7]{7}-){7}[A-Z2-7]{7}$";
+            };
+            options.folders = lib.mkOption {
+                description = "Names of the folders shared with this device.";
+                type = lib.types.listOf lib.types.str;
+                default = [];
+            };
+        });
+        default = {};
+    };
+
+    options.nyx.nixos = let
+        # Keyed by folder name, every device with the same name shares that folder
+        syncthing_folders_type = lib.types.attrsOf (lib.types.submodule {
+            options.enable = lib.mkOption {
+                description = "Whether to sync this folder.";
+                type = lib.types.bool;
+                default = true;
+            };
+            options.path = lib.mkOption {
+                description = "Directory to sync.";
+                type = lib.types.str;
+            };
+            options.type = lib.mkOption {
+                description = "Direction of the sync.";
+                type = lib.types.enum [ "sendreceive" "sendonly" "receiveonly" ];
+                default = "sendreceive";
+            };
+            options.versioning = lib.mkOption {
+                description = "How files replaced or deleted by other devices are kept, as in `services.syncthing.settings.folders.<name>.versioning`.";
+                type = lib.types.nullOr lib.types.attrs;
+                default = null;
+            };
+        });
+    in {
         hosts = lib.mkOption {
             description = "Nyx nixos hosts";
 
@@ -309,6 +354,30 @@
                         };
                     };
                 };
+                options.syncthing = lib.mkOption {
+                    description = "Syncthing identity and folders of this host, used by the `svc-syncthing` module. `nyx host-syncthing-keygen` generates the identity.";
+                    default = {};
+                    type = lib.types.submodule {
+                        options.id = lib.mkOption {
+                            description = "Syncthing device ID, derived from `cert`.";
+                            type = lib.types.nullOr (lib.types.strMatching "^([A-Z2-7]{7}-){7}[A-Z2-7]{7}$");
+                            default = null;
+                        };
+                        options.cert = lib.mkOption {
+                            description = "Public certificate of the device.";
+                            type = lib.types.str;
+                        };
+                        options.key.age = lib.mkOption {
+                            description = "Private key of the device, encrypted for `keys.pub`.";
+                            type = lib.types.strMatching "^-----BEGIN AGE ENCRYPTED FILE-----\n([A-Za-z0-9+/=]+\n)+-----END AGE ENCRYPTED FILE-----\n?$";
+                        };
+                        options.folders = lib.mkOption {
+                            description = "Folders synced by this host, with absolute paths. An entry replaces the one of the same name from the host's users.";
+                            type = syncthing_folders_type;
+                            default = {};
+                        };
+                    };
+                };
                 options.users = lib.mkOption {
                     description = "User objects assigned to this host.";
                     type = lib.types.listOf lib.types.raw;
@@ -333,6 +402,11 @@
                 options.configuration = lib.mkOption {
                     description = "NixOS user configuration for this user.";
                     type = lib.types.raw;
+                };
+                options.syncthing.folders = lib.mkOption {
+                    description = "Folders synced on every host this user is on, with paths relative to the home.";
+                    type = syncthing_folders_type;
+                    default = {};
                 };
                 options.password = lib.mkOption {
                     type = lib.types.strMatching "^-----BEGIN AGE ENCRYPTED FILE-----\n([A-Za-z0-9+/=]+\n)+-----END AGE ENCRYPTED FILE-----\n?$";

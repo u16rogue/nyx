@@ -15,5 +15,6 @@
 !/no-sleep.nix
 !/pipewire.nix
 !/ssh-server.nix
+!/svc-syncthing.nix
 !/swraid.nix
 !/systemd-boot.nix

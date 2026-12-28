@@ -33,6 +33,36 @@
             };
         };
 
+        syncthing = {
+            id = "YVCPKBB-HD3C4XW-MNKKTZJ-SHZP7WK-AW3THZV-LU6Y7YM-EMCMZGZ-N4RLQAH";
+            cert = ''
+                -----BEGIN CERTIFICATE-----
+                MIIBoDCCAVKgAwIBAgIJAJYMJxJ5FunUMAUGAytlcDBKMRIwEAYDVQQKEwlTeW5j
+                dGhpbmcxIDAeBgNVBAsTF0F1dG9tYXRpY2FsbHkgR2VuZXJhdGVkMRIwEAYDVQQD
+                EwlzeW5jdGhpbmcwHhcNMjYxMjI4MDAwMDAwWhcNNDYxMjIzMDAwMDAwWjBKMRIw
+                EAYDVQQKEwlTeW5jdGhpbmcxIDAeBgNVBAsTF0F1dG9tYXRpY2FsbHkgR2VuZXJh
+                dGVkMRIwEAYDVQQDEwlzeW5jdGhpbmcwKjAFBgMrZXADIQANMmZiwcRitUK6+Zeg
+                eJiAZ7Xj6C+AAkzk3m1FRf8uqaNVMFMwDgYDVR0PAQH/BAQDAgWgMB0GA1UdJQQW
+                MBQGCCsGAQUFBwMBBggrBgEFBQcDAjAMBgNVHRMBAf8EAjAAMBQGA1UdEQQNMAuC
+                CXN5bmN0aGluZzAFBgMrZXADQQDJM2/faYLUmhicAZFWx0HQOizNVrrBqCdCAVZt
+                R0yIVN3XQUwkOxDVZuv5eAq4tTAykgbSZcpWQd+rsrS3dnAM
+                -----END CERTIFICATE-----
+            '';
+            key.age = ''
+                -----BEGIN AGE ENCRYPTED FILE-----
+                YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNzaC1lZDI1NTE5IGh0RGtoUSBvL3Qx
+                ZEorTEhSbWljUXlPN1gzdEdlYUdxMXlWSjRLWjMzSU9GQ0pZNUJNClBhRk41Qlh2
+                cXRJVGkySVE1eUlHL1Z2d1MvVXFSZitBcDRxM3BwVksvS1kKLT4gPmQtZ3JlYXNl
+                IFcjI1kgLgoxMnJVaEdwTHkwa0kxNkQwUjVEWkZhYjMyc0N6cHJCZ011UEJheHds
+                bVlhSjEyMTRuTmZadW1BcnlKM1R3UQotLS0gRXF0OE1DdkZyc3dlNlNMazJlelN3
+                YnZmSDlVbmJ5bDl3SWh6VE16ak93VQpgFt0XEN1en2idUT+lNnFBQBL+nYcYZo3u
+                PnW8ZyxLnmjNUQRnplpR/yoLwRoxHMKZBHR4WU6Vv7GJkpggxuQ7+zYt2fg4bIdf
+                M0Or25Wqj8VDyMGecwTzKCVOlh8CWKlPTFUG9Bo+Hel5kr2Yo2FNjV7Cf+UKGM2M
+                XNhwfh8AI5RT0uB+Y9jw3emQcE2yeXU6jG9s6id8
+                -----END AGE ENCRYPTED FILE-----
+            '';
+        };
+
         ephemeralfs.preserve = {
             directories = [
                 # System state
@@ -81,6 +111,8 @@
                 criticalPowerAction = "PowerOff";
             };
             services.fwupd.enable = true;
+
+            services.syncthing.openDefaultPorts = true;
 
             system.stateVersion = "25.11";
             boot.initrd.availableKernelModules = [ "nvme" "xhci_pci" "thunderbolt" "usbhid" "rtsx_pci_sdmmc" ];
