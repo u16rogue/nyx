@@ -41,6 +41,18 @@
                 users.mutableUsers = false;
                 networking.firewall.enable = true;
                 nixpkgs.config.allowUnfree = true;
+                # `nix run nixpkgs#<unfree>`, the command line doesn't see the config above
+                nix.registry.nixpkgs.to = {
+                    type = "path";
+                    path = pkgs.writeTextDir "flake.nix" ''
+                        {
+                            outputs = _: let nixpkgs = builtins.getFlake "path:${inputs.nixpkgs}?narHash=${inputs.nixpkgs.narHash}"; in nixpkgs // {
+                                legacyPackages = builtins.mapAttrs (system: _: import nixpkgs { inherit system; config.allowUnfree = true; }) nixpkgs.legacyPackages;
+                            };
+                        }
+                    '';
+                };
+                nix.nixPath = [ "nixpkgs=${inputs.nixpkgs}" ]; # would follow the registry to a flake without the package set
                 nixpkgs.hostPlatform = nyxhost.platform;
                 age.identityPaths = [ "/persist/etc/ssh/ssh_host_ed25519_key" ];
                 security.sudo.wheelNeedsPassword = true;
