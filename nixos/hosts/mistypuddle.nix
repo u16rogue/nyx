@@ -40,6 +40,8 @@
             refreshrate = 60;
         };
 
+        deploy.address = "mistypuddle.local";
+
         keys = {
             pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOzCtcCXDjyFOuFrmBruCoyLVWsqUI9W2ixmflH2zDLg ";
             prv = {
@@ -70,7 +72,6 @@
                 "/etc/NetworkManager/system-connections"
                 { directory = "/var/lib/NetworkManager"; mode = "0700"; } # secret_key (stable addresses, dhcp identity), leases
                 "/var/lib/bluetooth"
-                "/var/lib/nyx-auto-upgrade"
             ];
             files = [
                 { file = "/etc/machine-id"; inInitrd = true; }
@@ -144,7 +145,6 @@
                 smnos.ssh-server
                 smnos.lid-switch-ignore
                 smnos.no-sleep
-                smnos.auto-upgrade
 
                 (lib.optionalAttrs meta'.svc.traefik.enable {
                     services.traefik = {
@@ -391,13 +391,9 @@
                 })
             ];
 
-            nyxos.auto-upgrade.sources = [{
-                git = {
-                    url = "https://github.com/u16rogue/nyx-release.git";
-                    branch = "main";
-                    flake = "github:u16rogue/nyx/@rev@";
-                };
-            }];
+            # Deployed to as root (`nyxos deploy`). Not wider than sysadmin, whose sudo password derives from the same key
+            services.openssh.settings.PermitRootLogin = "prohibit-password";
+            users.users.root.openssh.authorizedKeys.keys = config.users.users.sysadmin.openssh.authorizedKeys.keys;
 
             environment.systemPackages = [
                 nyx.pkgs.nyx-tty-display

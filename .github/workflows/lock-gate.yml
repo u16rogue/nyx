@@ -1,6 +1,6 @@
 name: Lock gate
 
-# Checks a lock change before it can reach main (and so `auto-upgrade` hosts):
+# Checks a lock change before it can reach main (and so the hosts deployed from it):
 # every host must actually build, not just evaluate, and the change must not
 # introduce open critical/high CVEs. `update-lock` dispatches it on the bot
 # branch, and `_nyx/adopt_lock` refuses to adopt a bump that didn't pass it.

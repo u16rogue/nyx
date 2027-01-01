@@ -175,6 +175,24 @@
         ];
     });
 
+    config.flake.deploy.nodes = lib.pipe config.nyx.nixos.hosts [
+        (lib.filterAttrs (_: nyxhost: nyxhost.deploy != null))
+        (lib.mapAttrs (hostname: nyxhost: let
+            # The flake only provides the activation, both ends have to run the same (cached) nixpkgs deploy-rs
+            pkgs = inputs.nixpkgs.legacyPackages.${nyxhost.platform}.appendOverlays [
+                inputs.deploy-rs.overlays.default
+                (_: prev: { deploy-rs = { inherit (inputs.nixpkgs.legacyPackages.${nyxhost.platform}) deploy-rs; inherit (prev.deploy-rs) lib; }; })
+            ];
+        in {
+            hostname = nyxhost.deploy.address;
+            profiles.system = {
+                sshUser = "root";
+                user = "root";
+                path = pkgs.deploy-rs.lib.activate.nixos self.nixosConfigurations.${hostname};
+            };
+        }))
+    ];
+
     options.nyx.syncthing.devices = lib.mkOption {
         description = "Syncthing devices that are not nyx hosts, such as phones.";
         type = lib.types.attrsOf (lib.types.submodule {
@@ -309,6 +327,17 @@
                 options.configuration = lib.mkOption {
                     description = "NixOs system for this host";
                     type = lib.types.deferredModule;
+                };
+                options.deploy = lib.mkOption {
+                    description = "Makes this host deployable with `nyxos deploy`. Its configuration has to let the deployer's ssh key in as root.";
+                    type = lib.types.nullOr (lib.types.submodule {
+                        options.address = lib.mkOption {
+                            description = "Address ssh reaches the host at.";
+                            type = lib.types.str;
+                            example = "host.local";
+                        };
+                    });
+                    default = null;
                 };
                 options.keys = lib.mkOption {
                     description = "SSH host keys used for ssh and secrets management.";

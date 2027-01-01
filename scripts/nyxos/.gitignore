@@ -1,0 +1,5 @@
+**
+.*
+!/.gitignore
+!/nyxos
+!/package.nix

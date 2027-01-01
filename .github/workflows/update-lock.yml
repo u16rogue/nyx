@@ -86,7 +86,7 @@ jobs:
           {
             echo "Automated bump of every flake input, with template locks synced."
             echo
-            echo "**Don't merge this PR.** Once the checks pass, adopt it as your own signed commit with \`bash _nyx/adopt_lock\`. Pushing that to main deploys it: \`release_hosts\` publishes the changed hosts and \`auto-upgrade\` hosts switch to it."
+            echo "**Don't merge this PR.** Once the checks pass, adopt it as your own signed commit with \`bash _nyx/adopt_lock\`. Push it to main, then deploy it with \`nyxos deploy <host>\` and \`nyxos switch\`."
             echo
             bash _nyx/scan_diff scan-old/report.json scan-new/report.json
           } > pr-body.md

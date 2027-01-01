@@ -1,7 +1,6 @@
 **
 .*
 !/.gitignore
-!/auto-upgrade.nix
 !/cpu-amd.nix
 !/cpu-intel.nix
 !/gpg-agent.nix

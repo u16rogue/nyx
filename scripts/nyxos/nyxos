@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DEPLOY_FLAKE="${NYXOS_DEPLOY_FLAKE:-"github:u16rogue/nyx"}"
+NIX_FLAGS=(--extra-experimental-features "nix-command flakes")
+
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printWarn() {
+    printf '\033[37m[\033[93mwarn\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
+printHelp() {
+    cat <<'EOF'
+nyxos [mode] - Build, activate and deploy nyx hosts, builds are shown by rom
+
+modes:
+    switch [flake[#host]]   build, activate now and make it the boot default
+    boot [flake[#host]]     build and make it the boot default
+    test [flake[#host]]     build and activate now, not on the next boot
+    build [flake[#host]]    only build, linked at ./result
+        The flake defaults to the working directory, the host to this one.
+        sudo is asked for before the build and only used for the activation.
+
+    deploy <host> [--from <flake>] [deploy-rs options]
+        Build a host here and activate it over ssh with deploy-rs. It rolls
+        itself back when it can't be reached afterwards. The host needs a
+        `nyx.nixos.hosts.<host>.deploy` entry.
+        --from    defaults to what is pushed to github:u16rogue/nyx
+                  (NYXOS_DEPLOY_FLAKE), the working directory is writable by
+                  the sandbox. `--from .` deploys it anyway.
+        Useful deploy-rs options: --dry-activate, --boot, --test
+
+    help                    print this
+EOF
+}
+
+if (( $# == 0 )); then
+    printHelp
+    exit 0
+fi
+case "$1" in
+    help|-h|--help) printHelp; exit 0 ;;
+    switch|boot|test|build|deploy) ;;
+    *) die "unknown mode '$1', see nyxos help" ;;
+esac
+
+if ! command -v "nix" &> /dev/null; then die "nix is required"; fi
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+missing_cmds=()
+missing_pkgs=()
+if ! command -v "rom" &> /dev/null; then missing_cmds+=("rom"); missing_pkgs+=("nixpkgs#rom"); fi
+if [[ "$1" == deploy ]]; then
+    if ! command -v "deploy" &> /dev/null; then missing_cmds+=("deploy"); missing_pkgs+=("nixpkgs#deploy-rs"); fi
+    if ! command -v "jq" &> /dev/null; then missing_cmds+=("jq"); missing_pkgs+=("nixpkgs#jq"); fi
+    if ! command -v "ssh" &> /dev/null; then missing_cmds+=("ssh"); missing_pkgs+=("nixpkgs#openssh"); fi
+fi
+if (( ${#missing_cmds[@]} )); then
+    if [[ -n "${_SOFTDEPS_REEXEC:-}" ]]; then die "still missing after nix shell: ${missing_cmds[*]}"; fi
+    printWarn "missing ${missing_cmds[*]}, rerunning in a nix shell"
+    _SOFTDEPS_REEXEC=1 exec nix "${NIX_FLAGS[@]}" shell --inputs-from "$script_dir" "${missing_pkgs[@]}" --command "${BASH_SOURCE[0]}" "$@"
+fi
+
+# the link also keeps the build from being garbage collected until it's activated
+# installableBuild <installable> <out link>
+installableBuild() {
+    rom build "$1" -- "${NIX_FLAGS[@]}" --out-link "$2" || die "failed to build $1"
+}
+
+# modeSystem <switch|boot|test|build> [flake[#host]]
+modeSystem() {
+    (( $# <= 2 )) || die "unexpected argument '$3'"
+    local mode="$1" target="${2:-.}"
+    [[ "$target" != -* ]] || die "unknown option '$target'"
+    if [[ "$mode" != build ]]; then
+        [[ -z "${NYX_SBX_ID:-}" ]] || die "this is a sandbox, run nyxos $mode on the host"
+        if ! command -v "nixos-rebuild" &> /dev/null; then die "nixos-rebuild is required"; fi
+        if ! command -v "sudo" &> /dev/null; then die "sudo is required"; fi
+    fi
+
+    local host
+    host="$(< /proc/sys/kernel/hostname)"
+    [[ "$target" != *"#"* ]] || host="${target#*"#"}"
+    local installable="${target%%"#"*}#nixosConfigurations.\"$host\".config.system.build.toplevel"
+
+    if [[ "$mode" == build ]]; then
+        installableBuild "$installable" result
+        return
+    fi
+    mkfifo "$tmp_dir/request" "$tmp_dir/ready"
+    # asks for the password now but root only ever does this one activation. -k leaves no cached
+    # credentials behind for the build to use, and without a path (failed build, ctrl-c) it just exits
+    # shellcheck disable=SC2016,SC2024 # expanded by the root shell, the fifos are ours
+    sudo -k -- "$BASH" -c 'echo ready; read -r system && exec "$1" "$2" --store-path "$system" >&2' \
+        nyxos-activate "$(command -v nixos-rebuild)" "$mode" < "$tmp_dir/request" > "$tmp_dir/ready" &
+    local activate_pid="$!"
+    exec 8> "$tmp_dir/request" 9< "$tmp_dir/ready"
+    read -r _ <&9 || die "sudo authentication failed"
+
+    installableBuild "$installable" "$tmp_dir/system" 8>&- 9<&-
+    readlink -f -- "$tmp_dir/system" >&8
+    wait "$activate_pid"
+}
+
+# modeDeploy <host> [--from <flake>] [deploy-rs options]
+modeDeploy() {
+    local host="${1:-}"
+    [[ -n "$host" && "$host" != -* ]] || die "missing host, usage: nyxos deploy <host>"
+    shift
+    local from="$DEPLOY_FLAKE"
+    local -a deploy_args=()
+    while (( $# )); do
+        case "$1" in
+            --from)
+                (( $# >= 2 )) || die "--from needs a flake"
+                from="$2"
+                shift 2
+                ;;
+            *) deploy_args+=("$1"); shift ;;
+        esac
+    done
+
+    # locked once, deploy-rs evaluates the flake again
+    local metadata
+    metadata="$(nix "${NIX_FLAGS[@]}" flake metadata --refresh --json "$from")" || die "failed to fetch $from"
+    local flake
+    flake="$(jq -r .url <<< "$metadata")"
+    printLog "deploying $host from $(jq -r '.revision // "uncommitted changes"' <<< "$metadata") of $from"
+
+    installableBuild "$flake#deploy.nodes.\"$host\".profiles.system.path" "$tmp_dir/profile"
+    # its checks are a `nix flake check` of every host
+    deploy --skip-checks "${deploy_args[@]}" "$flake#$host"
+}
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf -- "$tmp_dir"' EXIT
+
+case "$1" in
+    deploy) modeDeploy "${@:2}" ;;
+    *) modeSystem "$@" ;;
+esac
