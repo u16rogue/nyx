@@ -6,7 +6,6 @@ ssm_tpl_covers=(.build)
 ssm_tpl_flake_inputs=('roc-overlay = { url = "github:roc-lang/roc-overlay"; inputs.nixpkgs.follows = "nixpkgs"; inputs.nixpkgs-darwin.follows = "nixpkgs"; };')
 ssm_tpl_flake_overlays=('inputs.roc-overlay.overlays.default')
 
-# cwd is the staged subproject with the template files overlaid
 ssm_tpl_stage() {
     bash ./do lock
 }

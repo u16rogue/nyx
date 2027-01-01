@@ -37,16 +37,10 @@
         ];
 
         systems = [ "x86_64-linux" ];
-        perSystem = { self', config, pkgs, system, lib, ... }: {
+        perSystem = { self', pkgs, system, ... }: {
             _module.args.pkgs = import nixpkgs {
                 inherit system;
                 config.allowUnfree = true;
-                overlays = [(final: prev: let pins = lib.pipe inputs [
-                    (lib.filterAttrs (n: _: lib.hasPrefix "nixpkgs-" n))
-                    (lib.mapAttrs' (n: v: lib.nameValuePair (lib.removePrefix "nixpkgs-" n) v.legacyPackages.${prev.stdenv.hostPlatform.system}))
-                ]; in {
-                    # opencode = pins.opencode.opencode;
-                })];
             };
 
             devShells.default = pkgs.mkShellNoCC {
@@ -61,49 +55,34 @@
                         path = "${pkgs.vimPlugins.nvim-treesitter.grammarPlugins.${lang}}/parser/${lang}.so";
                     }) [ "fish" "kdl" "nu" ]))
                 ];
-                shellHook = let
-                    # lua-language-server definitions, one per Lua config so they're separate workspaces
-                    hyprland-luarc = pkgs.writeText "hyprland-luarc.json" (builtins.toJSON {
-                        runtime.version = "Lua 5.5";
-                        workspace = { checkThirdParty = false; library = [ "${pkgs.hyprland}/share/hypr/stubs" ]; };
-                    });
-                    neovim-luarc = pkgs.writeText "neovim-luarc.json" (builtins.toJSON {
-                        runtime = {
-                            version = "LuaJIT";
-                            path = [ "?.lua" "?/init.lua" "lua/?.lua" "lua/?/init.lua" ]; # require() also searches lua/, like neovim's runtimepath does
-                        };
-                        workspace = {
-                            checkThirdParty = false;
-                            useGitIgnore = false;
-                            library = [ "${pkgs.neovim-unwrapped}/share/nvim/runtime/lua" "\${3rd}/luv/library" ] ++ map (p: "${p.plugin or p}/lua") self'.packages.neovim.plugins;
-                        };
-                    });
-                in /*bash*/ ''
+                shellHook = /*bash*/ ''
                     export NIX_FRAGMENT="default"
                     export PATH="$PATH:$PWD/_nyx:$PWD/templates"
                     if [ -d "$PWD/overrides" ]; then
-                        ln -sfn ${hyprland-luarc} "$PWD/overrides/hyprland/.luarc.json"
-                        ln -sfn ${neovim-luarc} "$PWD/overrides/neovim/.luarc.json"
+                        ln -sfn ${pkgs.callPackage ./overrides/hyprland/luarc.nix {}} "$PWD/overrides/hyprland/.luarc.json"
+                        ln -sfn ${pkgs.callPackage ./overrides/neovim/luarc.nix { inherit (self'.packages.neovim) plugins; }} "$PWD/overrides/neovim/.luarc.json"
                     fi
                     export JJ_CONFIG="''${JJ_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/jj/config.toml}:$PWD/.jj.toml:$PWD/.jj/local.toml"
                 '';
             };
         };
 
-        flake.sbxShell.mounts."." = "rw";
-        flake.sbxShell.covers = [ ".worktrees" ];
-        flake.sbxShell.hook.initEnd = /*bash*/ ''
-            if command -v nvim &> /dev/null; then
-                export EDITOR=nvim
-            fi
-
-            if (( $# == 0 )) && command -v zellij &> /dev/null; then
-                zellij_args=()
-                if [[ -f "$PWD/.nyx-sbx/share/zellij.kdl" ]]; then
-                    zellij_args+=(--layout "$PWD/.nyx-sbx/share/zellij.kdl")
+        flake.sbxShell = {
+            mounts."." = "rw";
+            covers = [ ".worktrees" ];
+            hook.initEnd = /*bash*/ ''
+                if command -v nvim &> /dev/null; then
+                    export EDITOR=nvim
                 fi
-                exec zellij "''${zellij_args[@]}" attach --create main
-            fi
-        '';
+
+                if (( $# == 0 )) && command -v zellij &> /dev/null; then
+                    zellij_args=()
+                    if [[ -f "$PWD/.nyx-sbx/share/zellij.kdl" ]]; then
+                        zellij_args+=(--layout "$PWD/.nyx-sbx/share/zellij.kdl")
+                    fi
+                    exec zellij "''${zellij_args[@]}" attach --create main
+                fi
+            '';
+        };
     });
 }

@@ -1,12 +1,12 @@
 { inputs, lib, ... }: {
     perSystem = { pkgs, ... }: {
-        packages = (lib.pipe (builtins.readDir ./.) [
-            (lib.filterAttrs (filename: filetype: (filetype == "directory" && builtins.pathExists (./. + "/${filename}/package.nix"))))
-            (lib.mapAttrs (filename: filetype: (
+        packages = lib.pipe (builtins.readDir ./.) [
+            (lib.filterAttrs (filename: filetype: filetype == "directory" && builtins.pathExists (./. + "/${filename}/package.nix")))
+            (lib.mapAttrs (filename: _:
                 pkgs.callPackage (./. + "/${filename}/package.nix") {
                     inherit inputs;
                 }
-            )))
-        ]);
+            ))
+        ];
     };
 }

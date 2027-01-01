@@ -65,7 +65,6 @@ vim.api.nvim_create_autocmd('VimLeavePre', {
     end,
 })
 
--- word wrap fix
 ---@diagnostic disable-next-line: unused-local
 for _k, v in pairs({ 'j', 'k' }) do
     vim.keymap.set('n', v, 'v:count == 0 ? "g' .. v .. '" : "' .. v .. '"', { expr = true, silent = true })

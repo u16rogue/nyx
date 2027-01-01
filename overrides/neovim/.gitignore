@@ -1,6 +1,7 @@
 **
 .*
 !/.gitignore
+!/luarc.nix
 !/package.nix
 !/init.lua
 !/snippets.json

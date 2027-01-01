@@ -1,7 +1,6 @@
 **
 .*
 !/.gitignore
-!/assert_state
 !/assert_templates
 !/assert_hosts
 !/sync_template_locks

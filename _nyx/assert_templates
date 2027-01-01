@@ -1,24 +1,37 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-FLAG_FAIL=0
-COUNT_SAME=0
-COUNT_DIFF=0
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
+flag_fail=0
+count_same=0
+count_diff=0
 PROJECT_DIR="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
 
 if [[ ! -f "$PROJECT_DIR/templates/default.nix" ]]; then
-    echo "[err] assert failed for template dir where no default.nix not found." >&2
-    exit 1
+    die "templates/default.nix is missing"
 fi
 
-compare_diff() {
+filesCompare() {
     local first_path="$1"
     local current_path=
     local same_count=0
     local diff_count=0
 
     if [[ "$#" -lt 1 ]]; then
-        echo "[err] compare_diff needs at least one path." >&2
-        FLAG_FAIL=1
+        printErr "filesCompare needs at least one path."
+        flag_fail=1
         return
     fi
 
@@ -44,15 +57,15 @@ compare_diff() {
         fi
     done
 
-    COUNT_SAME=$((COUNT_SAME + same_count))
-    COUNT_DIFF=$((COUNT_DIFF + diff_count))
+    count_same=$((count_same + same_count))
+    count_diff=$((count_diff + diff_count))
 
     if [[ "$diff_count" != "0" ]]; then
-        FLAG_FAIL=1
+        flag_fail=1
     fi
 }
 
-extract_lock_entry() {
+lockEntryRead() {
     local lock_path="$1"
     local input_path="$2"
 
@@ -126,7 +139,7 @@ extract_lock_entry() {
     ' "$lock_path"
 }
 
-compare_lockfiles() {
+lockfilesCompare() {
     local first_path="$1"
     local current_path=
     local current_output=
@@ -142,17 +155,18 @@ compare_lockfiles() {
     local same_count=0
     local diff_count=0
     local err_count=0
+    local input_path
 
     if [[ "$#" -lt 1 ]]; then
-        echo "[err] compare_lockfiles needs at least one path." >&2
-        FLAG_FAIL=1
+        printErr "lockfilesCompare needs at least one path."
+        flag_fail=1
         return
     fi
 
     if ! command -v jq >/dev/null 2>&1; then
-        echo "[err] jq is required to compare template lock entries." >&2
-        COUNT_DIFF=$((COUNT_DIFF + 1))
-        FLAG_FAIL=1
+        printErr "jq is required to compare template lock entries."
+        count_diff=$((count_diff + 1))
+        flag_fail=1
         return
     fi
 
@@ -161,12 +175,12 @@ compare_lockfiles() {
             echo "[diff] $first_path is missing."
             diff_count=$((diff_count + 1))
             continue
-        elif ! reference_output="$(extract_lock_entry "$first_path" "$input_path")"; then
-            echo "[err] failed to extract $input_path from $first_path." >&2
+        elif ! reference_output="$(lockEntryRead "$first_path" "$input_path")"; then
+            printErr "failed to extract $input_path from $first_path."
             err_count=$((err_count + 1))
             continue
         elif [[ -z "$reference_output" ]]; then
-            echo "[err] $first_path has no $input_path lock entry." >&2
+            printErr "$first_path has no $input_path lock entry."
             err_count=$((err_count + 1))
             continue
         fi
@@ -174,7 +188,7 @@ compare_lockfiles() {
         IFS=$'\t' read -r reference_status reference_input reference_identity <<< "$reference_output"
         if [[ "$reference_status" != "ok" ]]; then
             reference_message="$reference_identity"
-            echo "[err] $input_path $first_path#$reference_input $reference_message." >&2
+            printErr "$input_path $first_path#$reference_input $reference_message."
             err_count=$((err_count + 1))
             continue
         fi
@@ -183,18 +197,18 @@ compare_lockfiles() {
             if [[ ! -f "$current_path" ]]; then
                 echo "[diff] $current_path is missing."
                 diff_count=$((diff_count + 1))
-            elif ! current_output="$(extract_lock_entry "$current_path" "$input_path")"; then
-                echo "[err] failed to extract $input_path from $current_path." >&2
+            elif ! current_output="$(lockEntryRead "$current_path" "$input_path")"; then
+                printErr "failed to extract $input_path from $current_path."
                 err_count=$((err_count + 1))
             elif [[ -z "$current_output" ]]; then
-                echo "[err] $current_path has no $input_path lock entry." >&2
+                printErr "$current_path has no $input_path lock entry."
                 err_count=$((err_count + 1))
             else
                 IFS=$'\t' read -r current_status current_input current_identity <<< "$current_output"
 
                 if [[ "$current_status" != "ok" ]]; then
                     current_message="$current_identity"
-                    echo "[err] $input_path $current_path#$current_input $current_message." >&2
+                    printErr "$input_path $current_path#$current_input $current_message."
                     err_count=$((err_count + 1))
                 elif [[ "$current_identity" == "$reference_identity" ]]; then
                     echo "[ok] $input_path $current_path matches $first_path"
@@ -207,11 +221,11 @@ compare_lockfiles() {
         done
     done
 
-    COUNT_SAME=$((COUNT_SAME + same_count))
-    COUNT_DIFF=$((COUNT_DIFF + diff_count + err_count))
+    count_same=$((count_same + same_count))
+    count_diff=$((count_diff + diff_count + err_count))
 
     if [[ "$diff_count" != "0" || "$err_count" != "0" ]]; then
-        FLAG_FAIL=1
+        flag_fail=1
     fi
 }
 
@@ -219,17 +233,17 @@ compare_lockfiles() {
 DEV_TEMPLATE_DIR="$PROJECT_DIR/templates/dev"
 
 echo "[check] .nyx-sbx/share/zellij.kdl"
-compare_diff \
+filesCompare \
     "$PROJECT_DIR/.nyx-sbx/share/zellij.kdl" \
     "$DEV_TEMPLATE_DIR/.nyx-sbx/share/zellij.kdl"
 
 echo "[check] flake.lock inputs"
-compare_lockfiles \
+lockfilesCompare \
     "$PROJECT_DIR/flake.lock" \
     "$DEV_TEMPLATE_DIR/flake.lock"
 
-echo "[info] final result: $COUNT_SAME same, $COUNT_DIFF different"
+printLog "final result: $count_same same, $count_diff different"
 
-if [[ "$FLAG_FAIL" != "0" ]]; then
+if [[ "$flag_fail" != "0" ]]; then
     exit 1
 fi

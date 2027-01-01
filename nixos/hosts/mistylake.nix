@@ -90,7 +90,6 @@
                 # Networking
                 "/etc/NetworkManager/system-connections"
                 { directory = "/var/lib/NetworkManager"; mode = "0700"; } # secret_key (stable addresses, dhcp identity), leases
-                # Bluetooth
                 "/var/lib/bluetooth"
             ];
             files = [
@@ -104,7 +103,7 @@
             user
         ];
 
-        configuration = { self, pkgs, ... }: {
+        configuration = { self, ... }: {
             imports = with self.modules.nixos; [
                 systemd-boot
                 cpu-intel
@@ -113,9 +112,6 @@
                 networkmanager
                 mdns-query
                 swraid
-            ];
-
-            environment.systemPackages = [
             ];
 
             services.syncthing.openDefaultPorts = true;

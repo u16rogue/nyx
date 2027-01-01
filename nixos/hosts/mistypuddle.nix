@@ -85,24 +85,6 @@
         ];
 
         configuration = { self, config, pkgs, lib, nyx, ... }: let
-            disks' =
-                let
-                    mapAttrsFlip = lib.flip builtins.mapAttrs;
-                    diskoPartitionContentToMountpoint = (content: if content != null then
-                        if builtins.hasAttr "mountpoint" content then
-                            content.mountpoint
-                        else if builtins.hasAttr "content" content then
-                            diskoPartitionContentToMountpoint content.content
-                        else
-                            null
-                    else null);
-                in mapAttrsFlip config.disko.devices.disk (_: disk: {
-                    partitions = mapAttrsFlip disk.content.partitions (_: partition: {
-                        mountpoint = diskoPartitionContentToMountpoint partition.content;
-                    });
-                })
-            ;
-
             # Generic setup for a service unit, as a module:
             #   preserve: preserves `directories` (paths or preservation entries) at `at` and makes the unit wait for their mounts
             #   route: routes `rule` on `entryPoints` through traefik to the local `port`, optionally stripping `stripPrefix`
@@ -116,7 +98,7 @@
                     }))
                     (lib.optionalAttrs (route != null) (let
                         name = route.name or unit;
-                        stripPrefix = lib.defaultTo "" (route.stripPrefix or null);
+                        stripPrefix = route.stripPrefix or "";
                     in {
                         services.traefik.dynamicConfigOptions.http = {
                             routers.${name} = {
@@ -161,7 +143,7 @@
                     imports = [(nyxosUnitSetup {
                         unit = "forgejo";
                         preserve = {
-                            at = disks'.ssd.partitions.persist.mountpoint;
+                            at = "/persist";
                             inherit (config.services.forgejo) user group;
                             directories = [ config.services.forgejo.stateDir ];
                         };
@@ -199,7 +181,7 @@
                         (nyxosUnitSetup {
                             unit = "monero";
                             preserve = let serviceConfig = config.systemd.services.monero.serviceConfig; in {
-                                at = disks'.hdd.partitions.data.mountpoint;
+                                at = "/data";
                                 user = serviceConfig.User;
                                 group = serviceConfig.Group;
                                 directories = [ config.services.monero.dataDir ];
@@ -244,7 +226,7 @@
                     imports = [(nyxosUnitSetup {
                         unit = "transmission";
                         preserve = {
-                            at = disks'.hdd.partitions.data.mountpoint;
+                            at = "/data";
                             inherit (config.services.transmission) user group;
                             directories = [ config.services.transmission.home ];
                         };
@@ -272,7 +254,7 @@
                     imports = [(nyxosUnitSetup {
                         unit = "jellyfin";
                         preserve = let jellyfin' = config.services.jellyfin; in {
-                            at = disks'.hdd.partitions.data.mountpoint;
+                            at = "/data";
                             inherit (jellyfin') user group;
                             directories = [
                                 { directory = jellyfin'.dataDir; mode = "0700"; }
@@ -333,7 +315,7 @@
                         unit = "i2pd";
                         # Keeps the router identity (`router.keys`), netDb, peer profiles and tunnel destination keys
                         preserve = {
-                            at = disks'.hdd.partitions.data.mountpoint;
+                            at = "/data";
                             user = "i2pd";
                             group = "i2pd";
                             directories = [ "/var/lib/i2pd" ];
@@ -434,7 +416,6 @@
                 };
             };
 
-            # Allow SSH on initrd to remotely unlock luks
             boot.initrd = {
                 network = {
                     enable = true;

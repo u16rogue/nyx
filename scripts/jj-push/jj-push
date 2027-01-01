@@ -121,7 +121,6 @@ jjTrusted() {
     jj --no-pager --config-file "$trusted_config" "$@"
 }
 
-# checked before anything is created or moved
 push_remote="origin"
 for (( i = 1; i <= $#; i++ )); do
     case "${!i}" in
@@ -139,7 +138,6 @@ if [[ "$push_url" == origin-is-not-set://* ]]; then
     die "$push_remote is still ssm's placeholder, set it first (\`git remote set-url $push_remote <url>\`)"
 fi
 
-# a new project has no bookmark yet
 if [[ -z "$(jjTrusted log --no-graph -r 'heads(::@- & bookmarks())' -T '"1"')" ]]; then
     # with nothing finished it's the root
     [[ -n "$(jjTrusted log --no-graph -r 'finished() ~ root()' -T '"1"')" ]] || die "no finished change below @ to push"

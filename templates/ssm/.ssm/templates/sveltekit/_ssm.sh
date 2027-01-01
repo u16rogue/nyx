@@ -9,12 +9,10 @@ ssm_tpl_flake_overlays=('inputs.bun2nix.overlays.default')
 ssm_tpl_flake_substituters=('https://nix-community.cachix.org')
 ssm_tpl_flake_trusted_keys=('nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=')
 
-# cwd is the stage root, has to create ./<name>
 ssm_tpl_scaffold() {
     bunx sv@latest create "$1" --template minimal --types ts --no-add-ons --no-install
 }
 
-# cwd is the staged subproject with the template files overlaid
 ssm_tpl_stage() {
     bun pm pkg set version="$2" scripts.postinstall="bun scripts/bun2nix.ts -o bun.lock.nix" || return 1
     # the overlaid vite.config.ts uses adapter-bun, adapter-auto builds nothing package.nix can install

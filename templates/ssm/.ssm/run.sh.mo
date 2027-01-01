@@ -245,7 +245,6 @@ finalizeSubproject() {
     "tpl_${2}__finalize" "$1" "$3"
 }
 
-# subproject template hooks
 {{#run_functions}}
 {{.}}
 

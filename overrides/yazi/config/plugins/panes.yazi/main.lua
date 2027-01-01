@@ -17,7 +17,6 @@ local function tabIndex(id)
     end
 end
 
--- The split a tab belongs to and the indexes of its two tabs.
 local function splitFind(id)
     for i = #splits, 1, -1 do
         local split = splits[i]
@@ -39,7 +38,6 @@ local function splitActive()
     return split, index_a, index_b
 end
 
--- Renders static elements. Needs _id and _area for ui.redraw().
 local Overlay = {}
 function Overlay:new(id, area, elements)
     return setmetatable({ _id = id, _area = area, _elements = elements or {} }, { __index = self })

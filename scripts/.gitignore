@@ -7,7 +7,6 @@
 !/mkignore/
 !/moonlight-serve/
 !/nix-develop/
-!/nix-pkgvercmp/
 !/nix-sync-lock-from-nixos/
 !/nyx/
 !/nyx-efsp/

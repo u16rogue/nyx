@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Console blanking on tty1, re-runs itself with sudo since the tty is root-only.
 # `toggle` reads the panel state from DRM since a keypress can unblank the console behind our back.

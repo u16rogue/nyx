@@ -1,10 +1,8 @@
 # shellcheck shell=bash disable=SC2034 # read by ssm
 # zig cli, dependencies locked with nixpkgs' zon2nix
 
-# prefixes, cache, fetched packages
 ssm_tpl_covers=(.build .zig-cache zig-pkg)
 
-# cwd is the staged subproject with the template files overlaid
 ssm_tpl_stage() {
     # zig names and fingerprints the package
     local init="../.zig-init/$1" name fingerprint

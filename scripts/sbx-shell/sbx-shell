@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # todo:
 # * decide if user is a boundry since we just assume the one who created the context is the only user
 # * safely mount nix socket
-
-set -o pipefail
 
 prog_name="sbx-shell"
 ctxlink_marker_name=".nyx-sbx"
@@ -181,7 +180,6 @@ canInspectPath() {
 assertEnvironment() {
     local has_reported_err=0
 
-    # Assert programs
     local prog
     for prog in realpath mkdir rm mv bwrap which md5sum cut ln nologin id getent readlink sort; do
         if ! command -v "$prog" &> /dev/null; then
@@ -190,7 +188,6 @@ assertEnvironment() {
         fi
     done
 
-    # Assert envs
     local name
     for name in HOME SHELL PWD USER PATH; do
         if [[ ! -v "$name" ]]; then
@@ -212,7 +209,6 @@ assertEnvironment() {
 
 assertEnvironment || exit 1
 
-# Initialize - Context store
 [[ -z "${NYX_SBX_SHELL_DIR:-}" ]] && printWarn "NYX_SBX_SHELL_DIR is not set. Defaulting to \$HOME/.nyx/$prog_name"
 NYX_SBX_SHELL_DIR="${NYX_SBX_SHELL_DIR:-"$HOME/.nyx/$prog_name"}"
 if ! mkdir -p -- "$NYX_SBX_SHELL_DIR"; then
@@ -228,7 +224,6 @@ if [[ "$NYX_SBX_SHELL_DIR" == / ]]; then
     exit 1
 fi
 
-# Prune superseded nix-develop generations
 # Remove a live ref's devshell generations numbered below the one its profile
 # points to. Nix numbers a new generation above every existing one and does
 # not lock the profile before switching to it, so higher generations may
@@ -281,7 +276,6 @@ pruneDevshellGenerations() {
     return "$prune_status"
 }
 
-# gc mode
 modeOf_gc() {
     local gc_status=0
     shopt -s nullglob dotglob
@@ -401,7 +395,6 @@ modeOf_gc() {
 
             printLog "live backlink: $backlink_path"
             ((live_ctxlink_count += 1))
-            # Release devshells superseded by a newer generation
             pruneDevshellGenerations "$backlink_path" || gc_status=1
         done
 
@@ -444,8 +437,6 @@ readHomePaths() {
     done
 }
 
-# The first argument is an absolute, normalized path; the rest are protected
-# homes. A home may contain projects, but must not be mounted whole.
 validateMountPath() {
     local path="$1"
     shift
@@ -478,8 +469,6 @@ validateMountPath() {
     done
 }
 
-# Check both the requested host path and its symlink target. The remaining
-# arguments are protected homes, just like validateMountPath.
 resolveMountPath() {
     local path="$1"
     shift
@@ -524,8 +513,6 @@ resolveCoverTarget() {
     printf '%s\n' "$path"
 }
 
-# Allow missing components, but require every existing component to be a
-# searchable, non-symlink directory. The input must be absolute and normalized.
 dirPathAssert() {
     local path="$1"
     while [[ "$path" != / ]]; do
@@ -546,9 +533,7 @@ dirPathCreate() {
     fi
 }
 
-# madd mode
 modeOf_madd() {
-    # Require an explicit madd directory
     if (( $# != 4 )) || [[ -z "$4" ]]; then
         printErr "usage: $prog_name madd <id|.> <r,rw,o> <dir> (use '.' for the working directory)"
         exit 1
@@ -573,7 +558,6 @@ modeOf_madd() {
         *) printErr "invalid mount mode provided; expected one of: r, rw, o"; exit 1 ;;
     esac
 
-    # Validate madd source
     local -a home_paths=()
     readHomePaths home_paths || exit 1
     local mount_path
@@ -590,7 +574,6 @@ modeOf_madd() {
     fi
 
     local ctx_mount_final_store_path="$context_path/mount/$mount_mode"
-    # Validate mount registration directories
     local mode
     for mode in ro rw o; do
         dirPathAssert "$context_path/mount/$mode" || exit 1
@@ -603,7 +586,6 @@ modeOf_madd() {
         exit 1
     fi
 
-    # Register and replace mount mode
     if ! ln -sfnT -- "$mount_path" "$ctx_mount_final_store_path/$mount_path_id"; then
         printErr "failed to register mount path '$mount_path' for sandbox context '$context_id'"
         exit 1
@@ -621,8 +603,6 @@ modeOf_madd() {
     exit 0
 };
 
-# Mcover mode
-# mcover mode
 modeOf_mcover() {
     local usage="usage: $prog_name mcover [--force|--move] <id|ctxlink> <path>"
     local existing_policy='' arg
@@ -699,7 +679,6 @@ modeOf_mcover() {
     exit 0
 };
 
-# Report directories outside the repo and their cover state
 # Fill the supplied set with the paths that belong to the repo, relative to the
 # working directory: tracked files and untracked files that aren't ignored are
 # marked 'file', their ancestors 'parent'. Git lists nested repos as 'dir/'.
@@ -850,7 +829,6 @@ modeOf_scanCoverables() {
     exit "$scan_status"
 };
 
-# Print the context id resolved from the supplied ctxlink directory's ptr.
 resolveCtxlink() {
     if (( $# != 1 )) || [[ -z "$1" ]]; then
         printErr "resolveCtxlink requires a ctxlink path"
@@ -883,7 +861,6 @@ resolveCtxlink() {
     printf '%s\n' "$context_id"
 }
 
-# Resolve an existing context without creating or repairing any references.
 # Bare selectors matching the id charset are ids; use './name' to select a directory.
 resolveContextSelector() {
     local selector="$1" context_id context_path ctxlink_path
@@ -911,7 +888,6 @@ resolveContextSelector() {
     printf '%s\n' "$context_id"
 }
 
-# Create a context's backlink to the supplied canonical target path.
 createBacklink() {
     if (( $# != 2 )) || [[ -z "$1" || -z "$2" ]]; then
         printErr "createBacklink requires a context id and backlink target"
@@ -959,7 +935,6 @@ createBacklink() {
     fi
 }
 
-# init mode
 modeOf_init() {
     if (( $# > 2 )); then
         printErr "usage: $prog_name init [id,?]"
@@ -1031,9 +1006,6 @@ modeOf_init() {
     exit 0
 };
 
-# Mount loading and entry validation helpers
-# List immediate directory entries into the supplied array, including hidden
-# entries. Missing directories produce an empty array; inspection errors fail.
 dirEntriesRead() {
     local directory_path="$1" entry
     local -n listed_entries="$2"
@@ -1045,9 +1017,7 @@ dirEntriesRead() {
         return 1
     fi
 
-    # Glob settings change only in the discovery subprocess. The caller reads
-    # the resulting entries through its supplied array name.
-    # shellcheck disable=SC2034
+    # shellcheck disable=SC2034 # returned through a nameref
     mapfile -d '' -t listed_entries < <(
         shopt -u failglob
         unset GLOBIGNORE
@@ -1058,8 +1028,6 @@ dirEntriesRead() {
     )
 }
 
-# Read a registration's absolute, normalized target and verify its path id.
-# Mount and cover readers apply their respective source/destination policies.
 readRegistrationTarget() {
     local ptr="$1" path_id="$2" path resolved_path
     if [[ ! -L "$ptr" ]]; then
@@ -1081,8 +1049,6 @@ readRegistrationTarget() {
     printf '%s\n' "$path"
 }
 
-# Read madd registrations into the mode and state arrays supplied by name.
-# The home-policy array is also passed by name.
 readMountRegistrations() {
     local registry_path="$1" mount_mode="$2" state_store_path="$3"
     local -n registered_modes="$4" registered_states="$5"
@@ -1106,14 +1072,11 @@ readMountRegistrations() {
             return 1
         fi
         registered_modes["$mount_path"]="$mount_mode"
-        # The caller reads this output through the supplied array name.
-        # shellcheck disable=SC2034
+        # shellcheck disable=SC2034 # returned through a nameref
         registered_states["$mount_path"]="$state_store_path/${entry##*/}"
     done
 }
 
-# Covers belong to the whole context. Map each absolute target to its own upper
-# directory; neither the entering ctxlink nor a madd mode determines activation.
 readCoverRegistrations() {
     local cover_store_path="$1"
     local -n cover_backings="$2"
@@ -1128,14 +1091,11 @@ readCoverRegistrations() {
         fi
         target_path="$(readRegistrationTarget "$entry/ptr" "${entry##*/}")" || return 1
         validateCoverTarget "$target_path" || return 1
-        # The caller reads this output through the supplied array name.
-        # shellcheck disable=SC2034
+        # shellcheck disable=SC2034 # returned through a nameref
         cover_backings["$target_path"]="$entry/upper"
     done
 }
 
-# Covers bind their persistent contents directly, without reading host files
-# or creating OverlayFS work directories. The output array is passed by name.
 appendCoverBwrapArgs() {
     local target_path="$1" backing_path="$2"
     local -n cover_args="$3"
@@ -1207,7 +1167,6 @@ validateMountDestination() {
     fi
 }
 
-# Reject paths that contain, are within, or equal the sandbox store.
 assertNoStoreOverlap() {
     local path resolved_path
     for path in "$@"; do
@@ -1219,7 +1178,6 @@ assertNoStoreOverlap() {
     done
 }
 
-# Devshell project mount preflight
 assertDevProjectMount() {
     local project_path="$1" flake_path="$1/flake.nix" target nearest_target=
     local -n project_mount_modes="$2" project_covers="$3"
@@ -1238,8 +1196,6 @@ assertDevProjectMount() {
     fi
 }
 
-# Append to the caller's array by name. Keep the policy and temporary mount
-# tables local, passing them explicitly to the helpers that need them.
 # Moves what <target> holds on the host into its cover. An entry the cover already has stays
 # where it is, hidden by the cover.
 coverEntriesMove() {
@@ -1269,7 +1225,6 @@ appendContextBwrapArgs() {
     readHomePaths home_paths || return 1
     validateCoverTarget "$PWD" || return 1
 
-    # Read and validate every active registration before appending mounts.
     local -A mount_modes=() mount_states=()
     local -A covers=()
     local -A mounted_backings=()
@@ -1318,20 +1273,17 @@ appendContextBwrapArgs() {
         done
     fi
 
-    # Require a registered project mount for devshell entry
     if [[ -n "${3:-}" ]]; then
         assertDevProjectMount "$3" mount_modes covers || return 1
     fi
 
     # Order mounts and covers together so a parent cannot hide a child.
-    # NUL separators preserve spaces and newlines in directory names.
     if (( ${#mount_modes[@]} > 0 || ${#covers[@]} > 0 )); then
         mapfile -d '' -t sorted_target_paths < <(printf '%s\0' "${!mount_modes[@]}" "${!covers[@]}" | LC_ALL=C sort -zu)
     fi
     local target_path overlay_path
     for target_path in "${sorted_target_paths[@]}"; do
         validateMountDestination "$context_path" "$target_path" mounted_backings mounted_lowers || return 1
-        # A cover replaces any madd registration at the same absolute path.
         if [[ -n "${covers[$target_path]:-}" ]]; then
             appendCoverBwrapArgs "$target_path" "${covers[$target_path]}" "$2" || return 1
             mounted_backings["$target_path"]="${covers[$target_path]}"
@@ -1351,11 +1303,9 @@ appendContextBwrapArgs() {
                 dirPathCreate "$overlay_path/upper" || return 1
                 dirPathCreate "$overlay_path/work" || return 1
                 bwrap_args+=(--overlay-src "$target_path" --overlay "$overlay_path/upper" "$overlay_path/work" "$target_path")
-                # validateMountDestination reads this array by name.
-                # shellcheck disable=SC2034
+                # shellcheck disable=SC2034 # returned through a nameref
                 mounted_backings["$target_path"]="$overlay_path/upper"
-                # validateMountDestination reads this array by name.
-                # shellcheck disable=SC2034
+                # shellcheck disable=SC2034 # returned through a nameref
                 mounted_lowers["$target_path"]="$target_path"
                 ;;
         esac
@@ -1366,7 +1316,6 @@ appendContextBwrapArgs() {
     validateMountDestination "$context_path" "$PWD/$ctxlink_marker_name" mounted_backings mounted_lowers || return 1
 }
 
-# Sandbox description from the flake
 # The sbxShell output is evaluated like the devshell, in a sandbox, here one that only has the
 # project read-only on <root>. What comes back is the sandbox's own text: it is checked against
 # a fixed shape, its paths go through the madd and mcover checks and are stored resolved, so
@@ -1433,8 +1382,7 @@ flakeDescriptionEval() {
         printWarn "the flake's sbxShell is not a valid description (id, mode, mounts, covers, wayland, gpu, secretspec, hook)"
         return 1
     fi
-    # The caller reads this output through the supplied name.
-    # shellcheck disable=SC2034
+    # shellcheck disable=SC2034 # returned through a nameref
     evaluated_description="$eval_output"
 }
 
@@ -1538,7 +1486,6 @@ flakeDescriptionApprove() {
     printf '%s\n' "$resolved"
 }
 
-# Devshell environment preparation and GC roots
 # The flake is the sandbox's to write, so it's evaluated in a sandbox of its own: the same
 # mounts as the one about to be entered (<sandbox args>), nothing of the host's home, agents
 # or tokens. On the host a flake input like `path:/home/<user>/.ssh` was copied into the world
@@ -1567,8 +1514,7 @@ prepareDevEnvironment() {
     local passwd_fd group_fd eval_status=0
     exec {passwd_fd}<<< "$passwd_text"
     exec {group_fd}<<< "$group_text"
-    # Output is returned through a nameref.
-    # shellcheck disable=SC2034
+    # shellcheck disable=SC2034 # returned through a nameref
     dev_environment_result="$(bwrap "${sandbox_args[@]}"   \
         --ro-bind-data "$group_fd" "/etc/group"           \
         --ro-bind-data "$passwd_fd" "/etc/passwd"         \
@@ -1582,21 +1528,10 @@ prepareDevEnvironment() {
     fi
 }
 
-# Project secrets
-# The project's secrets are SecretSpec's (secretspec.toml), age encrypted to the public keys in
-# its recipients files. Everyone's private key is in the repo as well, wrapped by its owner
-# alone: secrets/keys/gpg_<fingerprint> for a gpg key, secrets/keys/pass_<name> with a
-# passphrase. The file names are the whole convention, nothing else is read. The user's key is a
-# gpg_ file whose fingerprint has a secret key in their keyring, else the pass_ file
-# NYX_SECRETS_KEY names or they pick. It's unwrapped here and handed into the sandbox, where
-# secretspec runs: SOPS_AGE_KEY_FILE points at it, the startup script exports AGE_IDENTITY and then
-# every secret of the default profile (`secretspec export`) into the dev environment.
-# Whatever runs inside can decrypt everything that key opens, that is the user's choice.
-# The sandbox can write secrets/keys, so a file there can be a replay of anything that was ever
-# encrypted to the user. Only a plaintext that is exactly one age key is used and only that one
-# line crosses, and a file is only unwrapped silently once the user trusted its hash for the
-# context (<context>/trust/secret-keys). Nothing here is fatal, the sandbox is entered without
-# the key instead.
+# A file in secrets/keys can be a replay the sandbox planted of anything that was ever encrypted to
+# the user. Only a plaintext that is exactly one age key is used and only that one line crosses, and
+# a file is only unwrapped silently once the user trusted its hash for the context. Nothing here is
+# fatal, the sandbox is entered without the key instead.
 
 # Prints <text> without control characters, it comes from the sandbox and goes to the terminal.
 textPrintable() {
@@ -1614,7 +1549,6 @@ secretKeyPrepare() {
         return 0
     fi
 
-    # The candidates, in order: every gpg_ file this keyring can open, then the chosen pass_ file.
     local -a candidates=()
     local file fingerprint
     if command -v gpg &> /dev/null; then
@@ -1699,7 +1633,6 @@ secretKeyPrepare() {
             printLog "unwrapping $(textPrintable "$relative") with its passphrase"
             age --decrypt <<< "$content" > "$plain" || unwrap_error="wrong passphrase or not an age file"
         fi
-        # Exactly one age key, nothing but comments around it.
         key_line=""
         key_count=0
         if [[ -z "$unwrap_error" ]]; then
@@ -1793,8 +1726,6 @@ unset nyx_sbx_secrets'
     fi
 }
 
-# trust mode
-# Lists what the working directory's context trusts, `rm <hash>` takes one back.
 modeOf_trust() {
     shift
     local PWD
@@ -1837,7 +1768,6 @@ contextConfigEnabled() {
     [[ -f "$1/config/$2" ]]
 }
 
-# config mode
 modeOf_config() {
     shift
     local PWD
@@ -1870,9 +1800,7 @@ modeOf_config() {
     printLog "$1 is $2 for context $context_id, it applies the next time the sandbox is entered"
 }
 
-# enter mode (default)
 modeOf_enter() {
-    # Nix-develop mode and fragment selection
     local develop_fragment=
     if [[ "${1:-}" == nix-develop || "${1:-}" == nd ]]; then
         shift
@@ -1908,7 +1836,6 @@ modeOf_enter() {
     context_id="$(resolveCtxlink "$PWD/$ctxlink_marker_name")" || exit 1
     local context_path="$NYX_SBX_SHELL_DIR/$context_id"
 
-    # Validate the backlink, repairing a missing one from the authoritative ctxlink.
     local backlinks_dir="$context_path/refs"
     if [[ -L "$backlinks_dir" || ( -e "$backlinks_dir" && ! -d "$backlinks_dir" ) ]]; then
         printErr "backlink directory must be a non-symlink directory: $backlinks_dir"
@@ -1941,7 +1868,6 @@ modeOf_enter() {
         fi
     fi
 
-    # Initialize - Group and Users
     local bin_nologin id_un id_u id_g id_gn passwd_text group_text
     if ! bin_nologin="$(which nologin)"; then
         printErr "couldnt resolve nologin binary"
@@ -1990,7 +1916,6 @@ $id_gn:x:$id_g:"
         enforced=1
     fi
 
-    # Initialize bwrap
     local -a args_for_bwrap=(             \
         --unshare-all                     \
         --clearenv                        \
@@ -1999,10 +1924,8 @@ $id_gn:x:$id_g:"
         --setenv NYX_SBX_ID "$context_id" \
     );
 
-    # Validate fixed runtime mount sources
     assertNoStoreOverlap /nix /etc/resolv.conf /etc/ssl /etc/static/ssl || exit 1
 
-    # Setup root, nix, and fs
     args_for_bwrap+=(                                                   \
         --bind "$ffs_root" "/"                                          \
         --ro-bind "/nix" "/nix"                                         \
@@ -2015,7 +1938,6 @@ $id_gn:x:$id_g:"
         --ro-bind "/usr/bin/env" "/usr/bin/env"                         \
     );
 
-    # Setup network
     args_for_bwrap+=(                               \
         --share-net                                 \
         --ro-bind /etc/resolv.conf /etc/resolv.conf \
@@ -2023,7 +1945,6 @@ $id_gn:x:$id_g:"
         --ro-bind /etc/static/ssl /etc/static/ssl   \
     );
 
-    # Setup env
     args_for_bwrap+=(                                                    \
         --setenv USER "${USER:-}"                                        \
         --setenv HOME "${HOME:-}"                                        \
@@ -2036,7 +1957,6 @@ $id_gn:x:$id_g:"
         --setenv NIX_CONFIG "experimental-features = nix-command flakes" \
     );
 
-    # Setup paths
     local -a known_paths=(                   \
         "/run/wrappers/bin"                  \
         "$HOME/.nix-profile/bin"             \
@@ -2057,7 +1977,6 @@ $id_gn:x:$id_g:"
     done
     args_for_bwrap+=(--setenv PATH "$sandboxed_path")
 
-    # Filtered session bus
     # The sandbox gets its own xdg-dbus-proxy in front of the host session bus, limited to the rules
     # below (showing a desktop notification). The proxy lives for as long as something holds the read
     # end of its sync pipe, which the sandbox inherits, so it exits and removes its socket on its own
@@ -2087,7 +2006,6 @@ $id_gn:x:$id_g:"
         fi
     fi
 
-    # Filtered wayland socket
     # Same shape as the session bus: wl-veil sits in front of the compositor and only announces the
     # globals below, binding anything else is refused. It runs for as long as something holds the
     # write end of the pipe its child reads, which the sandbox inherits.
@@ -2166,7 +2084,6 @@ $id_gn:x:$id_g:"
         fi
     fi
 
-    # Render devices
     if (( gpu_enabled )); then
         if [[ -d /dev/dri ]]; then
             args_for_bwrap+=(                                           \
@@ -2183,7 +2100,6 @@ $id_gn:x:$id_g:"
         fi
     fi
 
-    # Registered context mounts and covers
     appendContextBwrapArgs "$context_path" args_for_bwrap "${develop_fragment:+$PWD}" "$description" || exit 1
 
     # Hide the context link within the sandbox
@@ -2193,7 +2109,6 @@ $id_gn:x:$id_g:"
     # the nix store. this just outright prevents it.
     [[ -e "$PWD/$ctxlink_marker_name" ]] && args_for_bwrap+=(--tmpfs "$PWD/$ctxlink_marker_name");
 
-    # Expose the project's shared config directory
     local share_path="$PWD/$ctxlink_marker_name/share"
     if [[ -e "$share_path" || -L "$share_path" ]]; then
         if [[ -L "$share_path" || ! -d "$share_path" || ! -r "$share_path" || ! -x "$share_path" ]]; then
@@ -2203,25 +2118,17 @@ $id_gn:x:$id_g:"
         args_for_bwrap+=(--bind "$share_path" "$share_path")
     fi
 
-    # Shell or devshell entry command
     local -a entry_command=("$SHELL" "${shell_args[@]}")
     if [[ -n "$develop_fragment" ]]; then
-        # Build and expose the devshell startup script
-        # One script, sourced inside the sandbox: the Nix environment (which
-        # runs the flake shellHook and sets SHELL to bash), then the host's
-        # SHELL, fragment and shell args as quoted literals, then
-        # what the project's secrets are exported and linked as, then it sources
-        # the approved description's hook, so the hook sees all of it.
+        # In this order: the nix environment (runs the shellHook, sets SHELL to bash), the host's SHELL and
+        # shell args, the secrets, then the approved hook so it sees all of it.
         local startup startup_fd
         prepareDevEnvironment "$context_path" "$develop_fragment" startup args_for_bwrap "$passwd_text" "$group_text" || exit 1
-        # NIX_FRAGMENT expands in the sandbox, after the flake's shellHook.
-        # shellcheck disable=SC2016
+        # shellcheck disable=SC2016 # expands in the sandbox, after the flake's shellHook
         printf -v startup '%s\nexport SHELL=%q\n[[ -n "${NIX_FRAGMENT:-}" ]] || export NIX_FRAGMENT=%q\nset --' \
             "$startup" "$SHELL" "$develop_fragment"
         (( ${#shell_args[@]} > 0 )) && printf -v startup '%s%s' "$startup" "$(printf ' %q' "${shell_args[@]}")"
-        # Unwrap the user's secrets key on the host, after the devshell built so a
-        # failed build doesn't cost a passphrase. The secrets are exported before the
-        # hook, a project doesn't need one for them.
+        # After the devshell built, a failed build shouldn't cost a passphrase.
         local secretspec_enabled=0
         (( ! enforced )) && contextConfigEnabled "$context_path" secretspec && secretspec_enabled=1
         [[ -n "$description" && "$(jq -r .secretspec <<< "$description")" == true ]] && secretspec_enabled=1
@@ -2248,9 +2155,7 @@ $id_gn:x:$id_g:"
         exec {startup_fd}<<< "$startup"
         args_for_bwrap+=(--ro-bind-data "$startup_fd" /run/nyx-sbx-init)
 
-        # In-sandbox devshell startup stub
-        # The startup fragment expands only after entering the sandbox.
-        # shellcheck disable=SC2016
+        # shellcheck disable=SC2016 # expands in the sandbox
         entry_command=("$BASH" --noprofile --norc -c '
             readonly -a sbx_shell_args=("$@")
             if [[ ! -f "$PWD/flake.nix" ]]; then
@@ -2272,7 +2177,6 @@ $id_gn:x:$id_g:"
         --ro-bind-data "$passwd_fd" "/etc/passwd" \
     );
 
-    # Start bwrap
     if ! printf '%q ' exec bwrap "${args_for_bwrap[@]}" -- "${entry_command[@]}" > "$context_path/enter"; then
         printErr "failed to create enter script"
         exit 1
@@ -2282,14 +2186,11 @@ $id_gn:x:$id_g:"
     source "$context_path/enter"
 }
 
-# Dispatch with the original arguments, including the mode name.
 case "${1:-enter}" in
     init) modeOf_init "$@" ;;
     enter|--|nix-develop|nd) modeOf_enter "$@" ;;
     madd) modeOf_madd "$@" ;;
-    # Mcover dispatch
     mcover) modeOf_mcover "$@" ;;
-    # Scan-coverables dispatch
     scan-coverables) modeOf_scanCoverables "$@" ;;
     gc) modeOf_gc "$@" ;;
     trust) modeOf_trust "$@" ;;

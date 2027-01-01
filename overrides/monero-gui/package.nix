@@ -17,7 +17,6 @@ in (mkNixPak {
         gpu.enable = true;
         bubblewrap = {
             network = true;
-            # /run/opengl-driver is a tree of symlinks into /nix/store, only the host knows which paths
             bindEntireStore = true;
             clearEnv = true;
             newSession = true;
@@ -28,15 +27,11 @@ in (mkNixPak {
             };
             bind.ro = [
                 [ "/etc/zoneinfo" "/usr/share/zoneinfo" ]
-                # `.local` lookups in-process: host nsswitch -> nss-mdns (from the `mdns-query` module) -> avahi.
-                # Binds are skipped when missing, so hosts without the module just fall back to plain DNS
                 "/etc/nsswitch.conf"
                 [ "/etc/nss-mdns/lib" "/run/host-nss" ]
                 [ "/run/avahi-daemon" "/var/run/avahi-daemon" ] # nss-mdns talks to avahi at /var/run/avahi-daemon/socket
-                # NixOS links this into /etc for NVIDIA. Without it NVIDIA's EGL has no wayland or gbm platform
                 [ "/run/opengl-driver/share/egl/egl_external_platform.d" "/etc/egl/egl_external_platform.d" ]
             ];
-            # NVIDIA's userspace talks to its own nodes, /dev/dri is not enough
             bind.dev = [
                 "/dev/nvidia0"
                 "/dev/nvidiactl"

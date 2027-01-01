@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 # Updates flake.lock and keeps the template locks on the same shared inputs, so the
@@ -7,6 +6,10 @@ set -euo pipefail
 #
 # Usage: update_lock [input...]    (no inputs: update all of them)
 # Exits 0 when the locks changed, 10 when everything was already up to date.
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
 
 PROJECT_DIR="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
 cd "$PROJECT_DIR"
@@ -18,7 +21,7 @@ nix flake update "$@"
 bash _nyx/sync_template_locks
 
 if [[ "$(sha256sum "${locks[@]}")" == "$before" ]]; then
-    echo "[info] locks already up to date"
+    printLog "locks already up to date"
     exit 10
 fi
-echo "[info] locks updated"
+printLog "locks updated"

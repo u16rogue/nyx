@@ -72,7 +72,6 @@
                 # Networking
                 "/etc/NetworkManager/system-connections"
                 { directory = "/var/lib/NetworkManager"; mode = "0700"; } # secret_key (stable addresses, dhcp identity), leases
-                # Bluetooth
                 "/var/lib/bluetooth"
                 # asusd keeps what asusctl sets (charge limit, profiles, fan curves, keyboard lighting) here
                 "/etc/asusd"
@@ -88,7 +87,7 @@
             user
         ];
 
-        configuration = { self, pkgs, ... }: {
+        configuration = { self, ... }: {
             imports = with self.modules.nixos; [
                 systemd-boot
                 cpu-amd

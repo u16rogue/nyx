@@ -1,6 +1,6 @@
 # ssm secrets
 
-Project secrets for ssm projects, with SecretSpec. Code is the `secrets (secretspec)` block at the end of `templates/ssm/.ssm/ssm`. The sandbox side (unwrapping the key, trust, the replay guard) is in [scripts/sbx-shell.md](../scripts/sbx-shell.md).
+Project secrets for ssm projects, with SecretSpec. Code is the end of `templates/ssm/.ssm/ssm`, from `fileLineEnsure` on. The sandbox side (unwrapping the key, trust, the replay guard) is in [scripts/sbx-shell.md](../scripts/sbx-shell.md).
 
 ## Layout
 

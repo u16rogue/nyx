@@ -18,7 +18,7 @@ nyx follows this itself: `.nvim.lua` at the root, servers and grammars in the `f
 
 - The config loads through `VIMINIT` (`wrapRc`), `~/.config/nvim/init.lua` is never read.
 - Only `./lua` goes onto the runtimepath, as a fileset. A new module there also needs its own line in `overrides/neovim/.gitignore` or the flake doesn't see it.
-- Plugins missing from nixpkgs: add a `flake = false` input and put its name in the empty list at the end of the `map` in `package.nix`. Nothing uses it yet.
+- Plugins missing from nixpkgs: add a `flake = false` input and build it in `package.nix` with `vimUtils.buildVimPlugin { pname = name; version = inputs.${name}.shortRev; src = inputs.${name}; }`.
 - `ripgrep` and `fd` are suffixed to `PATH` so a devshell's copies win.
 - Telescope greps with `--hidden --no-ignore-vcs`: `.gitignore` is not applied (these repos are inverse ignore, everything would be hidden) and `.ignore` is. That is why the repo and the ssm template ship a `.ignore`.
 - `lua/statusline.lua` enables `vim._core.ui2` and patches `msg_show` and `cmdline_show` to put short messages into the statusline with `cmdheight=0`. Those are experimental internals, check them first when a Neovim upgrade breaks messages.
@@ -27,7 +27,7 @@ nyx follows this itself: `.nvim.lua` at the root, servers and grammars in the `f
 
 ## lua-language-server
 
-The devshell `shellHook` in `flake.nix` links a generated `.luarc.json` into `overrides/hyprland` (Hyprland's `hl` stubs) and `overrides/neovim` (`vim` API and the plugins' `lua/`), so they are separate workspaces. The links are only made when `$PWD/overrides` exists, so enter the devshell at the repo root, and again after a flake update. Only top-level plugins are listed, not their dependencies.
+The devshell `shellHook` in `flake.nix` links the `.luarc.json` built by each `luarc.nix` into `overrides/hyprland` (Hyprland's `hl` stubs) and `overrides/neovim` (`vim` API and the plugins' `lua/`), so they are separate workspaces. The links are only made when `$PWD/overrides` exists, so enter the devshell at the repo root, and again after a flake update. Only top-level plugins are listed, not their dependencies.
 
 ## Snippets
 

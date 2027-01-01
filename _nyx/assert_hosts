@@ -1,140 +1,104 @@
 #!/usr/bin/env bash
+# no errexit, every failed check is counted
+set -uo pipefail
 
-set -o pipefail
-
-# Asserts that every nixos host has valid `nyx.nixos.hosts.<hostname>`
-# entries:
-#   * every `flake.nixosConfigurations.<hostname>` has a matching
-#     `nyx.nixos.hosts.<hostname>` entry and vice versa
-#   * the host declares at least one uniquely named registered user object
-#   * the evaluated host config exposes `networking.hostName == <hostname>`
-#   * `fileSystems."/boot"` and `fileSystems."/persist"` exist and are wired
-#     correctly
-#   * `keys.pub` is a well formed ssh-ed25519 public key
-#   * `keys.prv.age` is an age armored encrypted file (as produced by
-#     `nyx host-prk-enc`)
+# Asserts what the option types and assertions of nixos/default.nix can't:
+#   * every `flake.nixosConfigurations.<hostname>` comes from a
+#     `nyx.nixos.hosts.<hostname>` entry
+#   * the host declares at least one user and only registered ones
+#   * `fileSystems."/boot"` keeps strict permissions
+#   * `keys.pub` has the length of an ed25519 key
+#   * `keys.prv.age` holds an age payload (as produced by `nyx host-prk-enc`)
 #   * each user password is encrypted for exactly the hosts assigned to it
 #   * a syncthing identity has the id of its certificate and a key encrypted for
 #     exactly its host, and devices outside of nyx have a well formed id
 
-FLAG_FAIL=0
-COUNT_OK=0
-COUNT_ERR=0
-COUNT_WARN=0
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
+flag_fail=0
+count_ok=0
+count_err=0
 PROJECT_DIR="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
 
-report_err() {
-    echo "[err] $1" >&2
-    FLAG_FAIL=1
-    COUNT_ERR=$((COUNT_ERR + 1))
+errReport() {
+    printErr "$1"
+    flag_fail=1
+    count_err=$((count_err + 1))
 }
 
-report_warn() {
-    echo "[warn] $1"
-    COUNT_WARN=$((COUNT_WARN + 1))
-}
-
-report_ok() {
+okReport() {
     echo "[ok] $1"
-    COUNT_OK=$((COUNT_OK + 1))
+    count_ok=$((count_ok + 1))
 }
 
-assert_pub_key() {
+pubKeyAssert() {
     local host="$1"
     local pub="$2"
     local b64=
     local decoded_bytes=
 
-    if [[ -z "$pub" ]]; then
-        report_err "host '$host' keys.pub is empty."
-        return 1
-    fi
-
-    if [[ ! "$pub" =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,3}(\ .*)?$ ]]; then
-        report_err "host '$host' keys.pub is not a valid ssh-ed25519 public key entry."
-        return 1
-    fi
-
     b64="${pub#ssh-ed25519 }"
     b64="${b64%% *}"
 
     if ! decoded_bytes="$(base64 --decode <<< "$b64" 2>/dev/null | wc --bytes)"; then
-        report_err "host '$host' keys.pub is not valid base64."
+        errReport "host '$host' keys.pub is not valid base64."
         return 1
     fi
 
     if [[ "$decoded_bytes" -ne 51 ]]; then
-        report_err "host '$host' keys.pub decodes to $decoded_bytes bytes, expected 51."
+        errReport "host '$host' keys.pub decodes to $decoded_bytes bytes, expected 51."
         return 1
     fi
 
-    report_ok "host '$host' keys.pub"
+    okReport "host '$host' keys.pub"
 }
 
-assert_prv_key() {
+prvKeyAssert() {
     local host="$1"
-    local prv_json="$2"
-    local age=
-    local first_line=
-    local last_line=
-    local body=
+    local age="$2"
 
-    if ! age="$(jq -er '.age' <<< "$prv_json")"; then
-        report_err "host '$host' is missing keys.prv.age."
+    if ! grep -v -- '^-----' <<< "$age" | base64 --decode 2>/dev/null | head --bytes 21 | grep -aq "age-encryption.org/v1"; then
+        errReport "host '$host' keys.prv.age does not decode to an age v1 payload."
         return 1
     fi
 
-    first_line="$(grep -m 1 . <<< "$age")"
-    last_line="$(tac <<< "$age" | grep -m 1 .)"
-
-    if [[ "$first_line" != "-----BEGIN AGE ENCRYPTED FILE-----" || "$last_line" != "-----END AGE ENCRYPTED FILE-----" ]]; then
-        report_err "host '$host' keys.prv.age is not an age armored encrypted file."
-        return 1
-    fi
-
-    body="$(sed -n '/^-----BEGIN AGE ENCRYPTED FILE-----$/,/^-----END AGE ENCRYPTED FILE-----$/p' <<< "$age" | grep -v -- '^-----')"
-
-    if [[ -z "$body" ]] || ! base64 --decode <<< "$body" > /dev/null 2>&1; then
-        report_err "host '$host' keys.prv.age armor body is not valid base64."
-        return 1
-    fi
-
-    if ! base64 --decode <<< "$body" 2>/dev/null | head --bytes 21 | grep -aq "age-encryption.org/v1"; then
-        report_err "host '$host' keys.prv.age does not decode to an age v1 payload."
-        return 1
-    fi
-
-    report_ok "host '$host' keys.prv"
+    okReport "host '$host' keys.prv"
 }
 
-assert_host_users() {
+hostUsersAssert() {
     local host="$1"
     local users_json="$2"
     local username=
 
     if ! jq -e 'type == "array" and length > 0' <<< "$users_json" > /dev/null; then
-        report_err "host '$host' must declare at least one user."
-        return 1
-    fi
-
-    if ! jq -e '[.[].name] | length == (unique | length)' <<< "$users_json" > /dev/null; then
-        report_err "host '$host' assigns a user more than once."
+        errReport "host '$host' must declare at least one user."
         return 1
     fi
 
     while IFS= read -r username; do
         [[ -z "$username" ]] && continue
 
-        if ! jq -e --arg u "$username" 'index($u) != null' <<< "$HOST_USERS_JSON" > /dev/null; then
-            report_err "host '$host' references unknown user '$username'."
+        if ! jq -e --arg u "$username" 'index($u) != null' <<< "$host_users_json" > /dev/null; then
+            errReport "host '$host' references unknown user '$username'."
             return 1
         fi
     done < <(jq -r '.[].name' <<< "$users_json")
 
-    report_ok "host '$host' users: $(jq -r 'map(.name) | join(", ")' <<< "$users_json")"
+    okReport "host '$host' users: $(jq -r 'map(.name) | join(", ")' <<< "$users_json")"
 }
 
-ssh_recipient_tag() {
+sshRecipientTagGet() {
     local public_key="$1"
     local fingerprint=
     local digest=
@@ -149,7 +113,7 @@ ssh_recipient_tag() {
 }
 
 # Prints the recipient tags of the armored age file on stdin, fails on anything but ssh-ed25519 recipients
-age_recipient_tags() {
+ageRecipientTagsRead() {
     grep -v -- '^-----' |
         base64 --decode |
         awk '
@@ -170,7 +134,7 @@ age_recipient_tags() {
         LC_ALL=C sort
 }
 
-assert_user_password_recipients() {
+userPasswordRecipientsAssert() {
     local username="$1"
     local password="$2"
     local password_body=
@@ -184,14 +148,14 @@ assert_user_password_recipients() {
 
     password_body="$(sed -n '/^-----BEGIN AGE ENCRYPTED FILE-----$/,/^-----END AGE ENCRYPTED FILE-----$/p' <<< "$password" | grep -v -- '^-----')"
     if [[ -z "$password_body" ]] || ! base64 --decode <<< "$password_body" > /dev/null 2>&1; then
-        report_err "user '$username' password is not valid age armor."
+        errReport "user '$username' password is not valid age armor."
         return 1
     fi
 
     if ! expected_recipients="$(
         while IFS= read -r host; do
-            public_key="$(jq -r --arg h "$host" '.[$h].keys.pub' <<< "$HOSTS_JSON")"
-            if ! recipient_tag="$(ssh_recipient_tag "$public_key")"; then
+            public_key="$(jq -r --arg h "$host" '.[$h].keys.pub' <<< "$hosts_json")"
+            if ! recipient_tag="$(sshRecipientTagGet "$public_key")"; then
                 exit 1
             fi
             printf '%s\t%s\n' "$host" "$recipient_tag"
@@ -199,30 +163,30 @@ assert_user_password_recipients() {
             to_entries[]
             | select(.value.users | map(.name) | index($u))
             | .key
-        ' <<< "$HOSTS_JSON")
+        ' <<< "$hosts_json")
     )"; then
-        report_err "failed to derive expected recipient tags for user '$username'."
+        errReport "failed to derive expected recipient tags for user '$username'."
         return 1
     fi
 
     if [[ -z "$expected_recipients" ]]; then
-        report_err "user '$username' has a password but is not assigned to any hosts."
+        errReport "user '$username' has a password but is not assigned to any hosts."
         return 1
     fi
 
     expected_recipients="$(LC_ALL=C sort <<< "$expected_recipients")"
     expected_tags="$(awk -F '\t' '{ print $2 }' <<< "$expected_recipients" | LC_ALL=C sort)"
 
-    if ! actual_tags="$(age_recipient_tags <<< "$password_body")"; then
-        report_err "user '$username' password has an invalid or unsupported age recipient header."
+    if ! actual_tags="$(ageRecipientTagsRead <<< "$password_body")"; then
+        errReport "user '$username' password has an invalid or unsupported age recipient header."
         return 1
     fi
 
     while IFS=$'\t' read -r host recipient_tag; do
         if grep -Fxq -- "$recipient_tag" <<< "$actual_tags"; then
-            report_ok "user '$username' password recipient for host '$host'"
+            okReport "user '$username' password recipient for host '$host'"
         else
-            report_err "user '$username' password is missing the recipient for host '$host'."
+            errReport "user '$username' password is missing the recipient for host '$host'."
             has_mismatch=1
         fi
     done <<< "$expected_recipients"
@@ -231,23 +195,23 @@ assert_user_password_recipients() {
         [[ -z "$recipient_tag" ]] && continue
 
         if ! grep -Fxq -- "$recipient_tag" <<< "$expected_tags"; then
-            report_err "user '$username' password has an unexpected recipient tag '$recipient_tag'."
+            errReport "user '$username' password has an unexpected recipient tag '$recipient_tag'."
             has_mismatch=1
         fi
     done <<< "$actual_tags"
 
     if [[ "$actual_tags" != "$expected_tags" && "$has_mismatch" -eq 0 ]]; then
-        report_err "user '$username' password recipient stanza count does not match its assigned hosts. Regenerate it with 'nyx user-make-secret $username'."
+        errReport "user '$username' password recipient stanza count does not match its assigned hosts. Regenerate it with 'nyx user-make-secret $username'."
         return 1
     fi
 
     [[ "$has_mismatch" -eq 0 ]] || return 1
 
-    report_ok "user '$username' password recipients"
+    okReport "user '$username' password recipients"
 }
 
 # A device ID is the base32 sha256 of the DER certificate, in 4 groups of 13 characters with a check character each
-syncthing_id_from_hash() {
+syncthingIdFromHash() {
     local hash="$1"
     local id=
 
@@ -272,165 +236,109 @@ syncthing_id_from_hash() {
     sed 's/.\{7\}/&-/g; s/-$//' <<< "$id"
 }
 
-syncthing_id_from_cert() {
+syncthingIdFromCert() {
     local digest
     if ! digest="$(grep -v -- '^-----' <<< "$1" | base64 --decode 2>/dev/null | sha256sum)"; then
         return 1
     fi
 
     digest="${digest%% *}"
-    syncthing_id_from_hash "$(printf '%s' "${digest^^}" | basenc --base16 --decode | base32 | tr -d '=\n')"
+    syncthingIdFromHash "$(printf '%s' "${digest^^}" | basenc --base16 --decode | base32 | tr -d '=\n')"
 }
 
-assert_syncthing_identity() {
+syncthingIdentityAssert() {
     local host="$1"
     local syncthing_json="$2"
     local public_key="$3"
 
     local cert_id
-    if ! cert_id="$(syncthing_id_from_cert "$(jq -r '.cert' <<< "$syncthing_json")")"; then
-        report_err "host '$host' syncthing.cert is not a valid certificate."
+    if ! cert_id="$(syncthingIdFromCert "$(jq -r '.cert' <<< "$syncthing_json")")"; then
+        errReport "host '$host' syncthing.cert is not a valid certificate."
         return 1
     fi
 
     if [[ "$(jq -r '.id' <<< "$syncthing_json")" != "$cert_id" ]]; then
-        report_err "host '$host' syncthing.id does not match syncthing.cert, expected '$cert_id'."
+        errReport "host '$host' syncthing.id does not match syncthing.cert, expected '$cert_id'."
         return 1
     fi
 
     local expected_tag
-    if ! expected_tag="$(ssh_recipient_tag "$public_key")"; then
-        report_err "failed to derive the expected syncthing key recipient for host '$host'."
+    if ! expected_tag="$(sshRecipientTagGet "$public_key")"; then
+        errReport "failed to derive the expected syncthing key recipient for host '$host'."
         return 1
     fi
 
     local actual_tags
-    if ! actual_tags="$(jq -r '.key.age' <<< "$syncthing_json" | age_recipient_tags)"; then
-        report_err "host '$host' syncthing.key.age has an invalid or unsupported age recipient header."
+    if ! actual_tags="$(jq -r '.key.age' <<< "$syncthing_json" | ageRecipientTagsRead)"; then
+        errReport "host '$host' syncthing.key.age has an invalid or unsupported age recipient header."
         return 1
     fi
 
     if [[ "$actual_tags" != "$expected_tag" ]]; then
-        report_err "host '$host' syncthing.key.age is not encrypted for exactly its keys.pub. Regenerate it with 'nyx host-syncthing-keygen $host'."
+        errReport "host '$host' syncthing.key.age is not encrypted for exactly its keys.pub. Regenerate it with 'nyx host-syncthing-keygen $host'."
         return 1
     fi
 
-    report_ok "host '$host' syncthing identity"
+    okReport "host '$host' syncthing identity"
 }
 
-assert_syncthing_device() {
+syncthingDeviceAssert() {
     local name="$1"
     local id="$2"
     local plain="${id//-/}"
 
-    if [[ "$id" != "$(syncthing_id_from_hash "${plain:0:13}${plain:14:13}${plain:28:13}${plain:42:13}")" ]]; then
-        report_err "syncthing device '$name' has a mistyped id, its check characters don't match."
+    if [[ "$id" != "$(syncthingIdFromHash "${plain:0:13}${plain:14:13}${plain:28:13}${plain:42:13}")" ]]; then
+        errReport "syncthing device '$name' has a mistyped id, its check characters don't match."
         return 1
     fi
 
-    report_ok "syncthing device '$name' id"
+    okReport "syncthing device '$name' id"
 }
 
-assert_host_hostname() {
+hostBootAssert() {
     local host="$1"
-    local hostname="$2"
+    local fs_json="$2"
 
-    if [[ -z "$hostname" ]]; then
-        report_err "host '$host' networking.hostName is empty."
+    if ! jq -e '.options | index("fmask=0077") != null and index("dmask=0077") != null' <<< "$fs_json" > /dev/null; then
+        errReport "host '$host' /boot must keep strict FAT permissions."
         return 1
     fi
 
-    if [[ "$hostname" != "$host" ]]; then
-        report_err "host '$host' networking.hostName is '$hostname', expected '$host'."
+    if jq -e '.neededForBoot' <<< "$fs_json" > /dev/null; then
+        errReport "host '$host' /boot should not be marked neededForBoot."
         return 1
     fi
 
-    report_ok "host '$host' hostname: $hostname"
-}
-
-assert_host_filesystem() {
-    local host="$1"
-    local mountpoint="$2"
-    local fs_json="$3"
-    local needed_for_boot=
-    local options=
-    local depends=
-
-    if ! jq -e 'type == "object"' <<< "$fs_json" > /dev/null; then
-        report_err "host '$host' is missing fileSystems.$mountpoint."
-        return 1
-    fi
-
-    needed_for_boot="$(jq -r '.neededForBoot // false' <<< "$fs_json")"
-    options="$(jq -r '.options // [] | @json' <<< "$fs_json")"
-    depends="$(jq -r '.depends // [] | @json' <<< "$fs_json")"
-
-    case "$mountpoint" in
-        /boot)
-            if ! jq -e 'index("fmask=0077") != null and index("dmask=0077") != null' <<< "$options" > /dev/null; then
-                report_err "host '$host' /boot must keep strict FAT permissions."
-                return 1
-            fi
-
-            if [[ "$needed_for_boot" == "true" ]]; then
-                report_err "host '$host' /boot should not be marked neededForBoot."
-                return 1
-            fi
-            ;;
-        /persist)
-            if [[ "$needed_for_boot" != "true" ]]; then
-                report_err "host '$host' /persist must be neededForBoot."
-                return 1
-            fi
-
-            if ! jq -e 'index("/") != null' <<< "$depends" > /dev/null; then
-                report_err "host '$host' /persist must depend on /."
-                return 1
-            fi
-            ;;
-    esac
-
-    report_ok "host '$host' filesystem $mountpoint"
+    okReport "host '$host' filesystem /boot"
 }
 
 if ! command -v jq >/dev/null 2>&1; then
-    echo "[err] jq is required to assert hosts." >&2
-    exit 1
+    die "jq is required to assert hosts."
 fi
 
-HOSTS_JSON=
-HOST_USERS_JSON=
-USERS_JSON=
-CONFIGS_JSON=
-
-if ! HOSTS_JSON="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.nixos.hosts" --apply 'builtins.mapAttrs (_: host: { inherit (host) keys; syncthing = if host.syncthing.id == null then null else { inherit (host.syncthing) id cert key; }; users = builtins.map (user: { inherit (user) name; }) host.users; })')"; then
-    echo "[err] failed to evaluate nyx.nixos.hosts." >&2
-    exit 1
+if ! hosts_json="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.nixos.hosts" --apply 'builtins.mapAttrs (_: host: { inherit (host) keys; syncthing = if host.syncthing.id == null then null else { inherit (host.syncthing) id cert key; }; users = builtins.map (user: { inherit (user) name; }) host.users; })')"; then
+    die "failed to evaluate nyx.nixos.hosts."
 fi
 
-if ! HOST_USERS_JSON="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.nixos.users" --apply 'builtins.attrNames')"; then
-    echo "[err] failed to evaluate nyx.nixos.users." >&2
-    exit 1
+if ! host_users_json="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.nixos.users" --apply 'builtins.attrNames')"; then
+    die "failed to evaluate nyx.nixos.users."
 fi
 
-if ! USERS_JSON="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.nixos.users" --apply 'builtins.mapAttrs (_: user: { inherit (user) password; })')"; then
-    echo "[err] failed to evaluate nyx.nixos.users passwords." >&2
-    exit 1
+if ! all_users_json="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.nixos.users" --apply 'builtins.mapAttrs (_: user: { inherit (user) password; })')"; then
+    die "failed to evaluate nyx.nixos.users passwords."
 fi
 
-if ! CONFIGS_JSON="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nixosConfigurations" --apply 'builtins.attrNames')"; then
-    echo "[err] failed to evaluate flake.nixosConfigurations." >&2
-    exit 1
+if ! configs_json="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nixosConfigurations" --apply 'builtins.attrNames')"; then
+    die "failed to evaluate flake.nixosConfigurations."
 fi
 
-ALL_HOSTS="$({
-    jq -r 'keys[]' <<< "$HOSTS_JSON"
-    jq -r '.[]' <<< "$CONFIGS_JSON"
+all_hosts="$({
+    jq -r 'keys[]' <<< "$hosts_json"
+    jq -r '.[]' <<< "$configs_json"
 } | sort -u)"
 
-if [[ -z "$ALL_HOSTS" ]]; then
-    echo "[info] no nixos hosts found, nothing to assert."
-    exit 0
+if [[ -z "$all_hosts" ]]; then
+    die "no nixos hosts found."
 fi
 
 while IFS= read -r host; do
@@ -438,83 +346,49 @@ while IFS= read -r host; do
 
     echo "[host] $host"
 
-    in_nyx=0
-    in_cfg=0
-    jq -e --arg h "$host" 'has($h)' <<< "$HOSTS_JSON" > /dev/null && in_nyx=1
-    jq -e --arg h "$host" 'index($h) != null' <<< "$CONFIGS_JSON" > /dev/null && in_cfg=1
-
-    if [[ "$in_nyx" -eq 0 ]]; then
-        report_err "host '$host' has a nixosConfigurations entry but no nyx.nixos.hosts.$host entry."
+    if ! jq -e --arg h "$host" 'has($h)' <<< "$hosts_json" > /dev/null; then
+        errReport "host '$host' has a nixosConfigurations entry but no nyx.nixos.hosts.$host entry."
         continue
     fi
 
-    if [[ "$in_cfg" -eq 0 ]]; then
-        report_err "host '$host' has a nyx.nixos.hosts entry but no nixosConfigurations.$host entry."
-        continue
-    fi
+    okReport "host '$host' registration"
 
-    report_ok "host '$host' registration"
+    hostUsersAssert "$host" "$(jq -c --arg h "$host" '.[$h].users' <<< "$hosts_json")"
 
-    if ! assert_host_users "$host" "$(jq -c --arg h "$host" '.[$h].users' <<< "$HOSTS_JSON")"; then
-        :
-    fi
-
-    if ! host_hostname="$(nix eval --raw --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nixosConfigurations.\"$host\".config.networking.hostName" 2>/dev/null)"; then
-        report_err "host '$host' failed to evaluate networking.hostName."
+    if ! boot_fs_json="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nixosConfigurations.\"$host\".config.fileSystems.\"/boot\"")"; then
+        errReport "host '$host' failed to evaluate fileSystems./boot."
     else
-        assert_host_hostname "$host" "$host_hostname"
+        hostBootAssert "$host" "$boot_fs_json"
     fi
 
-    if ! boot_fs_json="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nixosConfigurations.\"$host\".config.fileSystems.\"/boot\"" 2>/dev/null)"; then
-        report_err "host '$host' failed to evaluate fileSystems./boot."
-    else
-        assert_host_filesystem "$host" "/boot" "$boot_fs_json"
-    fi
+    pubKeyAssert "$host" "$(jq -r --arg h "$host" '.[$h].keys.pub' <<< "$hosts_json")"
+    prvKeyAssert "$host" "$(jq -r --arg h "$host" '.[$h].keys.prv.age' <<< "$hosts_json")"
 
-    if ! persist_fs_json="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nixosConfigurations.\"$host\".config.fileSystems.\"/persist\"" 2>/dev/null)"; then
-        report_err "host '$host' failed to evaluate fileSystems./persist."
-    else
-        assert_host_filesystem "$host" "/persist" "$persist_fs_json"
+    if jq -e --arg h "$host" '.[$h].syncthing != null' <<< "$hosts_json" > /dev/null; then
+        syncthingIdentityAssert "$host" "$(jq -c --arg h "$host" '.[$h].syncthing' <<< "$hosts_json")" "$(jq -r --arg h "$host" '.[$h].keys.pub' <<< "$hosts_json")"
     fi
-
-    if ! jq -e --arg h "$host" '.[$h].keys | has("pub")' <<< "$HOSTS_JSON" > /dev/null; then
-        report_err "host '$host' is missing the keys.pub entry."
-    else
-        assert_pub_key "$host" "$(jq -r --arg h "$host" '.[$h].keys.pub' <<< "$HOSTS_JSON")"
-    fi
-
-    if ! jq -e --arg h "$host" '.[$h].keys | has("prv")' <<< "$HOSTS_JSON" > /dev/null; then
-        report_err "host '$host' is missing the keys.prv entry."
-    else
-        assert_prv_key "$host" "$(jq -c --arg h "$host" '.[$h].keys.prv' <<< "$HOSTS_JSON")"
-    fi
-
-    if jq -e --arg h "$host" '.[$h].syncthing != null' <<< "$HOSTS_JSON" > /dev/null; then
-        assert_syncthing_identity "$host" "$(jq -c --arg h "$host" '.[$h].syncthing' <<< "$HOSTS_JSON")" "$(jq -r --arg h "$host" '.[$h].keys.pub' <<< "$HOSTS_JSON")"
-    fi
-done <<< "$ALL_HOSTS"
+done <<< "$all_hosts"
 
 while IFS= read -r username; do
     [[ -z "$username" ]] && continue
 
     echo "[user] $username"
-    assert_user_password_recipients "$username" "$(jq -r --arg u "$username" '.[$u].password' <<< "$USERS_JSON")"
-done < <(jq -r 'keys[]' <<< "$USERS_JSON")
+    userPasswordRecipientsAssert "$username" "$(jq -r --arg u "$username" '.[$u].password' <<< "$all_users_json")"
+done < <(jq -r 'keys[]' <<< "$all_users_json")
 
-if ! SYNCTHING_DEVICES_JSON="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.syncthing.devices" --apply 'builtins.mapAttrs (_: device: device.id)')"; then
-    echo "[err] failed to evaluate nyx.syncthing.devices." >&2
-    exit 1
+if ! syncthing_devices_json="$(nix eval --json --no-write-lock-file --option warn-dirty false "$PROJECT_DIR#nyx.syncthing.devices" --apply 'builtins.mapAttrs (_: device: device.id)')"; then
+    die "failed to evaluate nyx.syncthing.devices."
 fi
 
 while IFS=$'\t' read -r name id; do
     [[ -z "$name" ]] && continue
 
     echo "[syncthing device] $name"
-    assert_syncthing_device "$name" "$id"
-done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<< "$SYNCTHING_DEVICES_JSON")
+    syncthingDeviceAssert "$name" "$id"
+done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<< "$syncthing_devices_json")
 
-echo "[info] final result: $COUNT_OK ok, $COUNT_WARN warnings, $COUNT_ERR errors"
+printLog "final result: $count_ok ok, $count_err errors"
 
-if [[ "$FLAG_FAIL" != "0" ]]; then
+if [[ "$flag_fail" != "0" ]]; then
     exit 1
 fi

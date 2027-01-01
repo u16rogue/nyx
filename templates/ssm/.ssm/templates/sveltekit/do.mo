@@ -13,7 +13,6 @@ die() {
     exit 1
 }
 
-# for the standard commands this project has no equivalent of
 none() {
     die "./do $cmd isn't available here, $1"
 }

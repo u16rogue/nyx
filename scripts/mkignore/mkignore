@@ -1,42 +1,28 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-if [ -z "${1:-}" ]; then
-    echo "[error] usage: $0 <output file>" >&2
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
     exit 1
-fi
+}
 
-OUT_FILE=$(realpath "$1")
-if [ -f "$OUT_FILE" ]; then
-    echo "[error] target $OUT_FILE already exists." >&2
-    exit 1
-fi
+[[ -n "${1:-}" ]] || die "missing output file, usage: mkignore <output file>"
+out_file="$(realpath -- "$1")"
+[[ ! -f "$out_file" ]] || die "$out_file already exists"
 
-FILE_NAME=$(basename "$1")
-TARGET_DIR="$(dirname "$OUT_FILE")"
+target_dir="$(dirname -- "$out_file")"
 
-cat > "$OUT_FILE" <<EOF
-**
-.*
-!/$FILE_NAME
-EOF
-
-entries=()
-while IFS= read -r path; do
-    entries+=("$path")
-done < <(find "$TARGET_DIR" -mindepth 1 -maxdepth 1 \( ! -path "$OUT_FILE" ! -name ".*" \))
+# entriesPrint <suffix> <find tests>...
+entriesPrint() {
+    find "$target_dir" -mindepth 1 -maxdepth 1 ! -path "$out_file" ! -name ".*" "${@:2}" -printf "!/%f$1\n" | sort
+}
 
 {
-    for path in "${entries[@]}"; do
-        rel=$(realpath --relative-to="$TARGET_DIR" "$path")
-        if [ ! -d "$path" ]; then
-            echo "!/$rel"
-        fi
-    done | sort
-
-    for path in "${entries[@]}"; do
-        rel=$(realpath --relative-to="$TARGET_DIR" "$path")
-        if [ -d "$path" ]; then
-            echo "!/$rel/"
-        fi
-    done | sort
-} >> "$OUT_FILE"
+    printf '**\n.*\n!/%s\n' "${out_file##*/}"
+    entriesPrint "" ! -type d
+    entriesPrint "/" -type d
+} > "$out_file"

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 # Compares two `scan_hosts` reports (before and after a change, usually a lock
@@ -12,21 +11,29 @@ set -euo pipefail
 # Usage: scan_diff [--gate] <old report.json> <new report.json>
 #   --gate  exit 3 when the new report introduces open critical/high findings
 
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
 gate=0
 if [[ "${1:-}" == "--gate" ]]; then gate=1; shift; fi
 old="${1:?missing old report}"
 new="${2:?missing new report}"
 
 for f in "$old" "$new"; do
-    jq -e '.version == 1 and (.hosts | type) == "object"' "$f" > /dev/null || { echo "[err] $f is not a scan_hosts report" >&2; exit 1; }
+    jq -e '.version == 1 and (.hosts | type) == "object"' "$f" > /dev/null || die "$f is not a scan_hosts report"
 done
 
 # An exact closure next to an approximated one shows build-time extras as introduced/fixed.
 mismatched="$(jq -rn --slurpfile o "$old" --slurpfile n "$new" '
     [$o[0].hosts | to_entries[] | select($n[0].hosts[.key] != null and $n[0].hosts[.key].mode != .value.mode) | .key] | join(", ")')"
 if [[ -n "$mismatched" ]]; then
-    echo "[err] closure modes differ for: $mismatched. Compare scans where both systems are built or neither is (CI)." >&2
-    exit 1
+    die "closure modes differ for: $mismatched. Compare scans where both systems are built or neither is (CI)."
 fi
 
 jq -n -r --slurpfile o "$old" --slurpfile n "$new" '

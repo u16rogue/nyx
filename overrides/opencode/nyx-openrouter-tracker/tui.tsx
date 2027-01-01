@@ -198,7 +198,6 @@ export default Plugin.define({
         return Math.round((usage.total / usage.limit) * 100)
       }
 
-      // Same layout as the built-in sidebar "Context" section it sits above.
       return (
         <Show when={target() && state() && (active() || state()?.usage)}>
           <box>

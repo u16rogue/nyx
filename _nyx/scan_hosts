@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 # Scans every host's runtime closure for known CVEs (NVD via vulnix) and
@@ -31,6 +30,19 @@ set -euo pipefail
 # Exits 0 when the scan completed, whatever it found. Anything else is a
 # failed scan and must not be read as "no findings".
 
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
 PROJECT_DIR="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
 export LC_ALL=C
 
@@ -42,8 +54,8 @@ while [[ $# -gt 0 ]]; do
         --flake) flake="${2:?--flake needs a value}"; shift 2 ;;
         --out) out_dir="${2:?--out needs a value}"; shift 2 ;;
         -h|--help) sed -n '/^# Scans/,/^# failed scan/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        -*) echo "[err] unknown option '$1'" >&2; exit 1 ;;
-        *) [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "[err] invalid host name '$1'" >&2; exit 1; }
+        -*) die "unknown option '$1'" ;;
+        *) [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] || die "invalid host name '$1'"
            hosts+=("$1"); shift ;;
     esac
 done
@@ -57,27 +69,23 @@ NVD_URL="https://nvd.nist.gov/feeds/json/cve/2.0"
 
 work="$(mktemp -d)"
 server_pid=""
-cleanup() {
+workCleanup() {
     [[ -z "$server_pid" ]] || kill "$server_pid" 2>/dev/null || true
-    if [[ "${NYX_SCAN_KEEP:-0}" == 1 ]]; then echo "[info] kept work directory $work" >&2; else rm -rf -- "$work"; fi
+    if [[ "${NYX_SCAN_KEEP:-0}" == 1 ]]; then printLog "kept work directory $work"; else rm -rf -- "$work"; fi
 }
-trap cleanup EXIT
+trap workCleanup EXIT
 
-log() { echo "[info] $*" >&2; }
-die() { echo "[err] $*" >&2; exit 1; }
 
 # Tools come from this repository's pin so the scanner doesn't change with the flake being scanned.
 tools="$(nix build --no-link --print-out-paths --inputs-from "$PROJECT_DIR" 'nixpkgs#vulnix^out' 'nixpkgs#python3^out' 2> "$work/tools.log")" \
     || { cat "$work/tools.log" >&2; die "could not build vulnix/python3"; }
-VULNIX="$(sed -n 1p <<< "$tools")/bin/vulnix"
-PYTHON="$(sed -n 2p <<< "$tools")/bin/python3"
-[[ -x "$VULNIX" && -x "$PYTHON" ]] || die "could not resolve vulnix/python3"
+vulnix_bin="$(sed -n 1p <<< "$tools")/bin/vulnix"
+python_bin="$(sed -n 2p <<< "$tools")/bin/python3"
+[[ -x "$vulnix_bin" && -x "$python_bin" ]] || die "could not resolve vulnix/python3"
 
 if [[ -f "$WHITELIST" ]]; then
     bash "$PROJECT_DIR/_nyx/assert_scan_whitelist" "$WHITELIST" >&2
 fi
-
-# --- flake metadata ----------------------------------------------------------
 
 nix flake metadata --json "$flake" > "$work/metadata.json"
 rev="$(jq -r '.revision // .dirtyRevision // "unknown"' "$work/metadata.json")"
@@ -87,9 +95,7 @@ jq --argjson max "$MAX_PIN_AGE_DAYS" --argjson now "$(date +%s)" '
     | { owner, repo, rev, lastModified, ageDays: ((($now - .lastModified) / 86400) | floor) }
     | .stale = (.ageDays > $max)
 ' "$work/metadata.json" > "$work/nixpkgs.json"
-log "scanning $flake at $rev (nixpkgs $(jq -r '"\(.rev[0:12]), \(.ageDays) days old"' "$work/nixpkgs.json"))"
-
-# --- evaluate hosts ------------------------------------------------------------
+printLog "scanning $flake at $rev (nixpkgs $(jq -r '"\(.rev[0:12]), \(.ageDays) days old"' "$work/nixpkgs.json"))"
 
 selector="c"
 if [[ "${#hosts[@]}" -gt 0 ]]; then
@@ -129,7 +135,7 @@ cat > "$work/walk.jq" <<'EOF'
 EOF
 
 # Recursive closure of store paths, from the local store or the first substituter that has them.
-closure_of() {
+closureRead() {
     local list="$1" invalid valid
     [[ -s "$list" ]] || return 0
     invalid="$(mktemp -p "$work")"
@@ -192,7 +198,6 @@ for host in "${host_names[@]}"; do
             jq -n --arg root "${drv#/nix/store/}" '{ built: [], frontier: ["\($root)^*"] }' > "$hw/walk.json"
         fi
 
-        # Built derivations contribute all their outputs, the frontier its exact closure.
         jq -r '.built[] | "/nix/store/\(.)"' "$hw/walk.json" | sort -u > "$hw/built-drvs"
         join -1 2 -2 1 -o 1.1 <(sed 's/\^[^ ]*$//' "$hw/outputs" | sort -k2,2) "$hw/built-drvs" | sort -u > "$hw/built-paths"
         jq -r '.frontier[] | "/nix/store/" + .' "$hw/walk.json" | sort -u > "$hw/frontier-outs"
@@ -204,7 +209,7 @@ for host in "${host_names[@]}"; do
         # Fixed-output paths have no references, don't look them up.
         comm -12 "$hw/frontier-paths" "$hw/fod-paths" > "$hw/frontier-fods"
         comm -23 "$hw/frontier-paths" "$hw/fod-paths" > "$hw/frontier-lookup"
-        { cat "$hw/built-paths" "$hw/frontier-fods"; closure_of "$hw/frontier-lookup"; } > "$hw/closure"
+        { cat "$hw/built-paths" "$hw/frontier-fods"; closureRead "$hw/frontier-lookup"; } > "$hw/closure"
     fi
 
     sort -u -o "$hw/closure" "$hw/closure"
@@ -212,17 +217,16 @@ for host in "${host_names[@]}"; do
     unmapped="$(join -v 2 <(sort -k1,1 "$hw/out2drv") "$hw/closure" | wc -l)"
     printf '%s\n' "$mode" > "$hw/mode"
     printf '%s\n' "$unmapped" > "$hw/unmapped"
-    log "$host: $mode closure of $(wc -l < "$hw/closure") paths, $(wc -l < "$hw/scan-drvs") derivations to scan"
+    printLog "$host: $mode closure of $(wc -l < "$hw/closure") paths, $(wc -l < "$hw/scan-drvs") derivations to scan"
 done
 
-# --- NVD mirror ----------------------------------------------------------------
 # NVD is slow and vulnix aborts (losing all progress) on a 10s read stall, so
 # feeds are fetched resumably, verified against NVD's .meta checksums, and
 # served to vulnix from localhost.
 
 mkdir -p "$MIRROR_DIR" "$VULNIX_DB"
 
-fetch_feed() {
+feedFetch() {
     local name="$1" file="$MIRROR_DIR/nvdcve-2.0-$1.json.gz" meta want attempt
     meta="$(curl -fsSL --retry 5 --retry-all-errors --max-time 60 "$NVD_URL/nvdcve-2.0-$name.meta")" || die "could not fetch NVD meta for '$name'"
     want="$(sed -n 's/^sha256:\([0-9A-Fa-f]\{64\}\)\r\{0,1\}$/\1/p' <<< "$meta" | tr 'A-F' 'a-f')"
@@ -232,7 +236,7 @@ fetch_feed() {
         [[ "$(< "$file.sha256")" != "$want" ]] || return 0
     fi
     for attempt in 1 2 3; do
-        log "fetching NVD feed '$name' (attempt $attempt)"
+        printLog "fetching NVD feed '$name' (attempt $attempt)"
         local tries=0
         until curl -fsSL --retry 5 --retry-all-errors --speed-limit 1024 --speed-time 60 -C - -o "$file.part" "$NVD_URL/nvdcve-2.0-$name.json.gz"; do
             tries=$((tries + 1))
@@ -244,7 +248,7 @@ fetch_feed() {
             printf '%s\n' "$want" > "$file.sha256"
             return 0
         fi
-        log "checksum mismatch for '$name', the feed probably changed mid-download; restarting"
+        printLog "checksum mismatch for '$name', the feed probably changed mid-download; restarting"
         rm -f "$file.part"
         sleep 10
         meta="$(curl -fsSL --retry 5 --retry-all-errors --max-time 60 "$NVD_URL/nvdcve-2.0-$name.meta")" || die "could not fetch NVD meta for '$name'"
@@ -253,18 +257,18 @@ fetch_feed() {
     die "could not fetch a verified NVD feed '$name'"
 }
 
-fetch_feed modified
+feedFetch modified
 # vulnix only reads the yearly feeds when its database is older than 7 days.
 # Keep them younger than 6 so the "modified" feed (last 8 days) covers the gap.
 if [[ ! -f "$VULNIX_DB/Data.fs" || -n "$(find "$VULNIX_DB/Data.fs" -mtime +5)" ]]; then
     year="$(date +%Y)"
     for y in $(seq $((year - 5)) "$year"); do
         f="$MIRROR_DIR/nvdcve-2.0-$y.json.gz"
-        if [[ ! -f "$f" || -n "$(find "$f" -mtime +5)" ]]; then fetch_feed "$y"; fi
+        if [[ ! -f "$f" || -n "$(find "$f" -mtime +5)" ]]; then feedFetch "$y"; fi
     done
 fi
 
-"$PYTHON" - "$MIRROR_DIR" "$work/port" <<'EOF' &
+"$python_bin" - "$MIRROR_DIR" "$work/port" <<'EOF' &
 import functools, http.server, sys
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
@@ -279,16 +283,14 @@ server_pid=$!
 for _ in $(seq 50); do [[ -s "$work/port" ]] && break; sleep 0.1; done
 [[ -s "$work/port" ]] || die "NVD mirror server did not start"
 
-# --- scan ------------------------------------------------------------------------
-
 cat "$work"/host-*/scan-drvs | sort -u > "$work/scan-drvs"
 whitelist_args=()
 [[ ! -f "$WHITELIST" ]] || whitelist_args=(-w "$WHITELIST")
-log "scanning $(wc -l < "$work/scan-drvs") derivations"
+printLog "scanning $(wc -l < "$work/scan-drvs") derivations"
 mapfile -t scan_drvs < "$work/scan-drvs"
 # Passed as arguments: `vulnix -f` silently scans nothing for a list of derivations.
 set +e
-"$VULNIX" -R --json --show-whitelisted -c "$VULNIX_DB" -m "http://127.0.0.1:$(< "$work/port")/" \
+"$vulnix_bin" -R --json --show-whitelisted -c "$VULNIX_DB" -m "http://127.0.0.1:$(< "$work/port")/" \
     "${whitelist_args[@]}" "${scan_drvs[@]}" > "$work/vulnix.json" 2> "$work/vulnix.err"
 rc=$?
 set -e
@@ -297,8 +299,6 @@ if [[ "$rc" -gt 2 ]] || ! jq -e 'type == "array"' "$work/vulnix.json" > /dev/nul
     cat "$work/vulnix.err" >&2
     die "vulnix failed (exit $rc)"
 fi
-
-# --- report ------------------------------------------------------------------------
 
 for host in "${host_names[@]}"; do
     hw="$work/host-$host"
@@ -327,7 +327,7 @@ done | jq -s --arg rev "$rev" --slurpfile nixpkgs "$work/nixpkgs.json" --arg at 
     { version: 1, rev: $rev, scannedAt: $at, nixpkgs: $nixpkgs[0], hosts: add }
 ' > "$work/report.json"
 
-render_summary() {
+summaryRender() {
     jq -r '
         ([.hosts | to_entries[] | .key as $h | .value.findings[] | select(.whitelisted | not) | . + { host: $h }]
          | group_by([(.pname | ascii_downcase), .cve])
@@ -351,8 +351,8 @@ render_summary() {
 if [[ -n "$out_dir" ]]; then
     mkdir -p "$out_dir"
     cp "$work/report.json" "$out_dir/report.json"
-    render_summary "$work/report.json" > "$out_dir/summary.md"
-    log "wrote $out_dir/report.json and $out_dir/summary.md"
+    summaryRender "$work/report.json" > "$out_dir/summary.md"
+    printLog "wrote $out_dir/report.json and $out_dir/summary.md"
 else
     cat "$work/report.json"
 fi

@@ -64,8 +64,6 @@ local function dirBetween(a, b)
     return nil
 end
 
--- [[ Cells ]]
-
 local width_cache = {}
 local function charWidth(ch)
     local byte = ch:byte()
@@ -98,7 +96,6 @@ function M.lineCells(s, tabstop)
     return cells
 end
 
--- Byte offset of column x in a line's cells, nil past the end of the line.
 function M.cellsByte(cells, x)
     if x >= #cells then return nil end
     local offset = 0
@@ -146,7 +143,6 @@ function M.modelCells(model, y)
     return cells
 end
 
--- A row without the cells that belong to shapes.
 local function modelBackground(model, y)
     local cells = model.bg[y]
     if not cells then
@@ -158,7 +154,6 @@ local function modelBackground(model, y)
     return cells
 end
 
--- [[ Shapes ]]
 -- box:  { kind = 'box', x, y, w, h, style }
 -- line: { kind = 'line', pts, style, head = { family|false, family|false }, anchor = { Anchor|false, Anchor|false } }
 -- Anchor: { box, side = 'l'|'r'|'t'|'b', off, on }. off counts along the side from the box's top
@@ -240,7 +235,6 @@ function M.shapeCopy(shape)
     }
 end
 
--- x1, y1, x2, y2
 function M.shapeBounds(shape)
     if shape.kind == 'box' then
         return shape.x, shape.y, shape.x + shape.w - 1, shape.y + shape.h - 1
@@ -290,7 +284,6 @@ local function shapeWalk(shape, fn)
     end
 end
 
--- The cells a shape occupies as a list of { x, y }.
 function M.shapeCells(shape)
     local cells, seen = {}, {}
     shapeWalk(shape, function(x, y)
@@ -302,8 +295,6 @@ function M.shapeCells(shape)
     end)
     return cells
 end
-
--- [[ Parse ]]
 
 local function gridGet(grid, x, y)
     local row = grid[y]
@@ -479,7 +470,6 @@ function M.modelParse(lines, tabstop)
     return model
 end
 
--- [[ Frames ]]
 -- { base, shapes, bgmove = { x1, y1, x2, y2, dx, dy }, bgclear = { x1, y1, x2, y2 } }
 -- bgmove carries the background of a rect along, bgclear blanks one.
 

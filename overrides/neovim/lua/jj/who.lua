@@ -87,7 +87,6 @@ function M.marksSet(buf, lines, ids, rows)
     end
 end
 
--- [[ `:jj who` ]]
 -- On or off for every file at once. The buffers are annotated one after the other, a jj call of each
 -- snapshots the working copy and parallel snapshots only wait on each other's lock.
 

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 # Pins every input a template shares with the root flake (and their transitive
@@ -7,25 +6,36 @@ set -euo pipefail
 # result passes `assert_templates`. Only `.locked` is copied: the template's
 # own `original` and input wiring (including follows) are kept as is.
 
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
 PROJECT_DIR="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
 ROOT_LOCK="$PROJECT_DIR/flake.lock"
 
 if ! command -v jq >/dev/null 2>&1; then
-    echo "[err] jq is required to sync template lock entries." >&2
-    exit 1
+    die "jq is required to sync template lock entries."
 fi
 
 if [[ ! -f "$ROOT_LOCK" ]]; then
-    echo "[err] root flake lock not found: $ROOT_LOCK" >&2
-    exit 1
+    die "root flake lock not found: $ROOT_LOCK"
 fi
 
-sync_template_lock() {
+templateLockSync() {
     local template_lock="$1"
     local tmp_path=
 
     if [[ ! -f "$template_lock" ]]; then
-        echo "[err] template flake lock not found: $template_lock" >&2
+        printErr "template flake lock not found: $template_lock"
         return 1
     fi
 
@@ -67,14 +77,14 @@ sync_template_lock() {
         end
     ' "$template_lock" > "$tmp_path"; then
         rm -f "$tmp_path"
-        echo "[err] failed to sync $template_lock" >&2
+        printErr "failed to sync $template_lock"
         return 1
     fi
     mv "$tmp_path" "$template_lock"
 
-    echo "[info] synced shared inputs in $template_lock"
+    printLog "synced shared inputs in $template_lock"
 }
 
 for template_lock in "$PROJECT_DIR"/templates/*/flake.lock; do
-    sync_template_lock "$template_lock"
+    templateLockSync "$template_lock"
 done

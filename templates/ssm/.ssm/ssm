@@ -18,13 +18,11 @@ ssm_run_name="init"
 ssm_subproject_version="0.1.0"
 ssm_stage_dir="$ssm_root/.ssm-stage"
 ssm_stage=
-# where `update` gets the template from, NYX_SSM_FLAKE or its argument override it
 ssm_default_flake="github:u16rogue/nyx"
 # the root files `init` creates from .ssm that `sync` keeps up to date, as paths in .ssm. a directory
 # stands for every file below it, `.mo` files are rendered and lose the extension. flake.nix and the
 # subprojects aren't here: they're rendered from answers that aren't kept and are the project's own
 ssm_sync_entries=("AGENTS.md" ".jj.toml" ".gitignore.mo" ".ignore.mo" ".nvim.lua.mo" ".nyx-sbx" "scripts")
-# where the secrets go, see the `secrets (secretspec)` block
 ssm_secrets_dir="secrets"
 
 printErr() {
@@ -72,9 +70,6 @@ templates are taken from where the ssm script is: the project's own .ssm
         ! todo !
         re-render missing _meta files, re-pick the zellij panes and re-apply
         the sandbox mounts/covers.
-    pin
-        ! todo !
-        pin the flake's nixpkgs to the host's nixpkgs revision.
     update [<flake ref>] [-y]
         replace the project's .ssm with the latest template from the nyx
         repo, then \`sync\`. the template is taken from <flake ref>,
@@ -129,14 +124,12 @@ templates are taken from where the ssm script is: the project's own .ssm
 hostNixpkgsRef() {
     local entry rev path
 
-    # system/user registry pin (e.g. nix.registry.nixpkgs.flake = inputs.nixpkgs)
     entry="$(nix registry list 2>/dev/null | awk '$1 != "global" && $2 == "flake:nixpkgs" { print $3; exit }')"
     if [[ -n "$entry" ]]; then
         printf '%s\n' "$entry"
         return
     fi
 
-    # revision the running NixOS system was built from
     if command -v nixos-version &> /dev/null; then
         rev="$(nixos-version --revision 2>/dev/null)"
         if [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
@@ -145,7 +138,6 @@ hostNixpkgsRef() {
         fi
     fi
 
-    # legacy channel / NIX_PATH
     path="$(nix-instantiate --find-file nixpkgs 2>/dev/null)"
     if [[ -n "$path" ]]; then
         printf 'path:%s\n' "$(realpath -- "$path")"
@@ -154,10 +146,6 @@ hostNixpkgsRef() {
 }
 
 main() {
-
-    # Checks if the required programs are provided and if not
-    # loads the aggregated nix packages and reruns itself inside
-    # this shell.
 
     # pairs of 2 <program name> <nix packages>
     local -a required_programs=( \
@@ -170,7 +158,6 @@ main() {
     );
 
     # the secrets: age for the keys and the stores. gpg has to be the host's, with its keyring.
-    # `init` sets them up as well
     if [[ "${1:-}" == secrets || "${1:-}" == init ]]; then
         required_programs+=(age nixpkgs#age)
     fi
@@ -245,13 +232,11 @@ main() {
         sync) modeOf_sync "${@:2}" ;;
         update) modeOf_update "${@:2}" ;;
         secrets) modeOf_secrets "${@:2}" ;;
-        #pin) modeOf_pin ;;
         help|-h|--help) modeOf_help ;;
         *) printErr "unknown mode: $1"; modeOf_help; exit 1 ;;
     esac
 }
 
-# "<key> :: <value> <meta>", every listing of the options goes through here
 optLine() {
     local key="$1"
     local value=
@@ -395,7 +380,6 @@ drawTuiFrags() {
 #   subprojects_min            least amount of subprojects that has to be kept (default 1)
 #   subprojects_exit           set by drawTuiSubprojects to the exit entry that was picked
 
-# every directory in .ssm/templates is a subproject template type
 loadSubprojectTemplateTypes() {
     subproject_template_types=()
     local tpl
@@ -450,7 +434,6 @@ drawTuiSubprojectType() {
     gum choose --limit 1 --header "$1" --selected "${2:-}" "${subproject_template_types[@]}"
 }
 
-# the template type is picked before the name
 drawTuiSubprojectsAdd() {
     local type=
     if ! type=$(drawTuiSubprojectType "new subproject template type"); then
@@ -567,8 +550,6 @@ drawTuiSubprojects() {
     done
 }
 
-# renders into "$render_root" (the stage) instead of "$ssm_root", returns
-# failures and leaves the ignores to the template if it ships its own `.gitignore.mo`
 # renders "$ssm_dir/templates/<type>" into "$render_root/<name>", every directory gets
 # a generated inverse ignore unless the template provides a `.gitignore.mo`
 renderSubproject() {
@@ -597,7 +578,6 @@ renderSubproject() {
     done < <(find "$tpl_dir" -type d -print0)
 }
 
-# per template `_ssm.sh` hooks
 # sources "$ssm_dir/templates/<type>/_ssm.sh" (if any) once per type and collects
 # its declarations into these variables from the caller's scope:
 #   tpl_loaded[<type>]     set once the type was loaded
@@ -665,7 +645,6 @@ addStep() {
     __as_arr+=("${2@Q} ${3@Q}")
 }
 
-# adds the subprojects' covers to the `covers = [ ... ];` of <flake>'s sbxShell
 # registerCovers <flake> <name>...
 registerCovers() {
     local flake="$1" sub type cover
@@ -680,7 +659,6 @@ registerCovers() {
     flakeListAdd "$flake" covers "${lines[@]}"
 }
 
-# adds the cover and sandbox steps of the subprojects to `host_steps` and `sandbox_steps`
 # covers only become steps (`sbx-shell mcover`) for a flake that doesn't describe them
 # addSubprojectSteps <cover steps> <name>...
 addSubprojectSteps() {
@@ -707,7 +685,6 @@ addSubprojectSteps() {
     done
 }
 
-# refuses to replace a run script that didn't finish yet
 assertNoPendingRunScript() {
     local file="$ssm_root/$ssm_run_name"
     if [[ -f "$file" ]] && grep -qxF '# ssm-run-script' "$file"; then
@@ -715,8 +692,6 @@ assertNoPendingRunScript() {
     fi
 }
 
-# renders the run script from `host_steps`, `sandbox_steps`, `run_functions` and
-# `run_done_hints` into "$ssm_root/$ssm_run_name"
 # writeRunScript <mode> <expect sbx>
 writeRunScript() {
     local tmp="$ssm_stage_dir/$ssm_run_name.tmp"
@@ -736,7 +711,6 @@ writeRunScript() {
     printLog "created ./$ssm_run_name"
 }
 
-# shows the generated steps and offers to run them right away
 offerRunScript() {
     # shellcheck disable=SC2016
     gum format -- "" "## ./$ssm_run_name will run the following step(s):" \
@@ -808,7 +782,6 @@ commitStageEntry() {
     return "$rc"
 }
 
-# prints the names listed in the `subprojects = [ ./<name> ... ];` block(s) of <flake>
 readProjectSubprojects() {
     awk '
         /^[[:space:]]*subprojects[[:space:]]*=[[:space:]]*\[[[:space:]]*$/ { inblock = 1; next }
@@ -868,8 +841,6 @@ flakeListAdd() {
     rm -f -- "$tmp"
     return "$rc"
 }
-# inserts the empty nixConfig lists `ssm init` renders before the top level `outputs`
-# if the flake has no `nixConfig` yet
 # flakeEnsureNixConfig <file>
 flakeEnsureNixConfig() {
     local file="$1" tmp
@@ -895,9 +866,6 @@ flakeEnsureNixConfig() {
     rm -f -- "$tmp"
 }
 
-# works on the staged flake.nix/.gitignore ("$render_root"), the flake list editing is flakeListAdd
-# adds <name>... to the `subprojects` block(s) of the root flake.nix and un-ignores them in
-# the root .gitignore, names that are already listed are left alone
 # registerSubprojects <name>...
 registerSubprojects() {
     (( $# )) || return 0
@@ -929,8 +897,6 @@ registerSubprojects() {
     return "$rc"
 }
 
-# writes an explicit inverse ignore into <dst dir> listing the entries of <template dir>,
-# `.mo` entries are listed without the extension
 # writeInverseIgnore <template dir> <dst dir> <display path>
 writeInverseIgnore() {
     local tpl_dir="$1"
@@ -948,7 +914,6 @@ writeInverseIgnore() {
         entry="${path##*/}"
         [[ -e "$path" ]] || continue
         [[ "$entry" == . || "$entry" == .. || "$entry" == .gitignore ]] && continue
-        # the template hooks aren't rendered
         [[ "$entry" == _ssm.sh && "$(dirname -- "$tpl_dir")" == "$ssm_dir/templates" ]] && continue
         if [[ -d "$path" ]]; then
             dirs+=("!/$entry/")
@@ -969,9 +934,6 @@ writeInverseIgnore() {
     fi
 }
 
-# renders into "$render_root" (the stage), skips the template root's `_ssm.sh`
-# hooks, warns about plain `.gitignore` files instead of silently skipping them and returns 1
-# if anything failed instead of only logging it
 # renders <template dir> into "$render_root/<dst>", `.mo` files are rendered with the variables
 # in scope and have the extension dropped, everything else is copied as is. existing files are
 # kept. ignores meant for the project are shipped as `.gitignore.mo`, a plain `.gitignore`
@@ -1001,7 +963,6 @@ renderTree() {
 
         if [[ "$src" == *.mo ]]; then
             mo "$src" > "$dst" || { printErr "failed to create $rel"; rc=1; }
-            # rendered scripts stay executable
             if [[ -x "$src" ]]; then chmod +x -- "$dst" || { printErr "failed to make $rel executable"; rc=1; }; fi
         else
             # the template may be read only (store, try-ssm), the copies have to be editable
@@ -1011,8 +972,6 @@ renderTree() {
     return "$rc"
 }
 
-# fills git_user/git_signkey from git_mail if they're still <nil>
-# or were derived from a previous mail
 resolveGitFromMail() {
     local mail="${d["git_mail"]}"
 
@@ -1034,8 +993,6 @@ resolveGitFromMail() {
     resolveSecretsFromSignkey
 }
 
-# fills secrets_gpg from git_signkey if it's still <nil> or was derived from a previous key.
-# the signing key is a gpg fingerprint, the project key that opens the secrets is wrapped for it
 resolveSecretsFromSignkey() {
     [[ "${d["secrets_gpg"]}" == "<nil>" || "${d_meta["secrets_gpg"]}" == "(from git_signkey)" ]] || return 0
     local key="${d["git_signkey"]//[[:space:]]/}"
@@ -1120,7 +1077,6 @@ modeOf_init() {
     local -a flake_devshell_frags=("default")
     local -a subproject_template_types=()
     loadSubprojectTemplateTypes || die "no subproject templates found in $ssm_dir/templates"
-    # names in order, subproject_types maps each name to its template type
     local -a subprojects=() subprojects_existing=()
     local -A subproject_types=()
     local subprojects_min=1 subprojects_exit=
@@ -1154,10 +1110,6 @@ modeOf_init() {
 
     [[ "${d["nixpkgs_pin"]}" == "<nil>" ]] && d["nixpkgs_pin"]="";
 
-    # everything is rendered into a stage that is only moved into place once it all
-    # succeeded, and the commands are written into the ./init run script (replacing the bootstrap
-    # one) instead of being run. templates add their own flake inputs, sbx-shell covers and sandbox
-    # steps through their `_ssm.sh` hooks, removed confirmRunCommands
     assertNoPendingRunScript
 
     local -a flake_inputs=() flake_overlays=() flake_substituters=() flake_trusted_keys=() run_functions=()
@@ -1209,7 +1161,6 @@ modeOf_init() {
         # shellcheck disable=SC2016
         addStep host_steps repo-init 'origin_url="$('"$repo_init_cmd ${d["project_name"]@Q}"')" && git remote set-url origin "$origin_url"'
     fi
-    # jj's identity and signing key, set inside the sandbox where jj is used
     addJjConfigStep
 
     local has_sbx=0
@@ -1222,7 +1173,6 @@ modeOf_init() {
         fi
     fi
     addSubprojectSteps 0 "${subprojects[@]}"
-    # trust the rendered .nvim.lua where neovim runs
     addEditorTrustStep
 
     # `<latest>` only affects the lock command below, it must not end up as a revision in the flake
@@ -1238,7 +1188,7 @@ modeOf_init() {
     (( ${#flake_substituters[@]} + ${#flake_trusted_keys[@]} )) && flake_has_nixconfig=1
     local flake_sbx_id="${d["sandbox_id"]}"
     [[ "$flake_sbx_id" == "?" ]] && flake_sbx_id=""
-    if ! use_flakeparts='' nixpkgs_pin="$flake_nixpkgs_pin" flake_description="${d["project_description"]}" sbx_id="$flake_sbx_id" \
+    if ! nixpkgs_pin="$flake_nixpkgs_pin" flake_description="${d["project_description"]}" sbx_id="$flake_sbx_id" \
         mo "$ssm_dir/flake.nix.mo" > "$ssm_stage/flake.nix";
     then
         die "failed to create root flake.nix"
@@ -1248,14 +1198,12 @@ modeOf_init() {
     printLog "creating root .gitignore"
     mo "$ssm_dir/.gitignore.mo" > "$ssm_stage/.gitignore" || die "failed to create root .gitignore"
 
-    # the agent instructions live in .ssm and are copied as is, an existing one is kept
     if [[ -f "$ssm_dir/AGENTS.md" ]]; then
         printLog "creating AGENTS.md"
         { cp -- "$ssm_dir/AGENTS.md" "$ssm_stage/AGENTS.md" && chmod u+w -- "$ssm_stage/AGENTS.md"; } \
             || die "failed to create AGENTS.md"
     fi
 
-    # the project jj config is copied as is, the devshell loads it through JJ_CONFIG
     if [[ -f "$ssm_dir/.jj.toml" ]]; then
         printLog "creating jj config .jj.toml"
         { cp -- "$ssm_dir/.jj.toml" "$ssm_stage/.jj.toml" && chmod u+w -- "$ssm_stage/.jj.toml"; } \
@@ -1273,7 +1221,6 @@ modeOf_init() {
     { cp -- "$ssm_dir/snippets.json" "$ssm_stage/snippets.json" && chmod u+w -- "$ssm_stage/snippets.json"; } \
         || die "failed to create snippets.json"
 
-    # helper scripts (eg. rclone-serve) go into the project's scripts/, the ignores come from scripts/.gitignore.mo
     if [[ -d "$ssm_dir/scripts" ]]; then
         printLog "creating helper scripts scripts/"
         renderTree "$ssm_dir/scripts" "scripts" || die "failed to create scripts"
@@ -1288,13 +1235,9 @@ modeOf_init() {
     done
 
     # flakes only see files tracked by git
-    # also tracks the editor config and .ignore
     local -a tracked=(".gitignore" ".ignore" "flake.nix" ".nyx-sbx" ".nvim.lua" "snippets.json" "${subprojects[@]}")
-    # track the copied agent instructions
     [[ -f "$ssm_stage/AGENTS.md" || -f "$ssm_root/AGENTS.md" ]] && tracked+=("AGENTS.md")
-    # track the project jj config
     [[ -f "$ssm_stage/.jj.toml" || -f "$ssm_root/.jj.toml" ]] && tracked+=(".jj.toml")
-    # track the helper scripts
     [[ -d "$ssm_stage/scripts" || -d "$ssm_root/scripts" ]] && tracked+=("scripts")
     addStep host_steps git-add "git add -- ${tracked[*]@Q}"
     if [[ "${d["nixpkgs_pin"]}" == "<latest>" ]]; then
@@ -1336,7 +1279,6 @@ modeOf_init() {
     exit 0
 }
 
-# sandbox step that sets jj's identity and signing key from the git answers.
 # jj doesn't read git's config, they go into the untracked .jj/local.toml so the tracked .jj.toml
 # stays free of personal info. jj's own repo config (`jj config set --repo`) is kept in the home, in
 # a sandbox that is its context and gone with it. the devshell loads the file through JJ_CONFIG, here
@@ -1369,7 +1311,6 @@ addEditorTrustStep() {
         "if command -v nvim &> /dev/null; then nvim --headless --clean -c ${lua@Q} -c 'qa!'; else printWarn 'nvim is unavailable, run :trust on .nvim.lua yourself'; fi"
 }
 
-# host step that runs the sandbox steps inside the sandbox
 # addSandboxEntryStep <has sbx> <devshell fragment>
 addSandboxEntryStep() {
     (( ${#sandbox_steps[@]} )) || return 0
@@ -1383,8 +1324,6 @@ addSandboxEntryStep() {
     fi
 }
 
-# replaces .ssm with the template of <flake ref> and hands over to its `sync`.
-# everything after the options is passed on to `sync`
 # modeOf_update [<flake ref>] [-y]
 modeOf_update() {
     local ref="${NYX_SSM_FLAKE:-"$ssm_default_flake"}"
@@ -1438,10 +1377,6 @@ syncIgnoreMerge() {
     ' "$1" "$2"
 }
 
-# brings the project's copies of the template's root files (`ssm_sync_entries`) up to date with the
-# ones in .ssm. `.mo` files are rendered again, the only answer they use is the subproject list
-# which is read back from the flake. a file that differs is shown as a diff and only replaced
-# once confirmed, .gitignore and .ignore only get the template's missing lines added
 # modeOf_sync [-y]
 modeOf_sync() {
     local yes=0
@@ -1516,7 +1451,6 @@ modeOf_sync() {
                 printLog "skipped $file"
                 continue
             fi
-            # the template may be read only (store, try-ssm), the copies have to be editable
             { mkdir -p -- "$(dirname -- "$dst")" && chmod u+w -- "$new"; } || die "failed to create $file"
         fi
         if [[ -x "$src" ]]; then chmod +x -- "$new" || die "failed to make $file executable"; fi
@@ -1564,9 +1498,6 @@ modeOf_add() {
         exit 0
     fi
 
-    # rendered and registered in a stage that is only moved into place once it all
-    # succeeded, the template's flake inputs/overlays/nixConfig are added to the flake and the
-    # commands are written into the ./init run script instead of being run
     local -a flake_inputs=() flake_overlays=() flake_substituters=() flake_trusted_keys=() run_functions=()
     local -A tpl_loaded=() tpl_covers=() tpl_hooks=()
     local sub
@@ -1614,7 +1545,6 @@ modeOf_add() {
     fi
     addSubprojectSteps "$cover_steps" "${subprojects[@]}"
 
-    # flakes only see files tracked by git
     local has_git=0
     [[ -d "$ssm_root/.git" ]] && has_git=1
     if (( has_git )); then
@@ -1637,18 +1567,6 @@ modeOf_add() {
     exit 0
 }
 
-# secrets (secretspec)
-# the project's secrets are SecretSpec's: secretspec.toml declares them, they're kept age encrypted
-# in stores, "$ssm_secrets_dir/<store>.age", readable by the public keys in
-# "$ssm_secrets_dir/<store>.recipients" (one per person or machine, a `# name` line above each).
-# every private key is in the repo as well, wrapped by its owner alone:
-# "$ssm_secrets_dir/keys/gpg_<fingerprint>" for a gpg key, "$ssm_secrets_dir/keys/pass_<name>" with
-# a passphrase. public keys are self contained, so anyone encrypts for everyone and nobody needs
-# anyone else's key. secretspec does the secrets themselves (`secretspec set`, `run`, `check`),
-# the modes below manage the keys, the stores and the inverse ignores. `sbx-shell nix-develop`
-# unlocks your key into the sandbox. none of it is shipped in .ssm, `sync` has nothing to replace
-
-# appends <line> to <file> unless it's already one of its lines
 # fileLineEnsure <file> <line>
 fileLineEnsure() {
     grep -qxF -- "$2" "$1" 2> /dev/null && return 0
@@ -1681,7 +1599,6 @@ agePubIs() {
     [[ "$1" =~ ^age1[0-9a-z]{58}$ ]]
 }
 
-# a name for your key: the git user name, else the login
 # keyNameDefault [<name>]
 keyNameDefault() {
     local name="${1:-}"
@@ -1745,7 +1662,6 @@ keyLineRead() {
     printf '%s\n' "$key"
 }
 
-# the gpg_ files whose fingerprint has a secret key in this keyring, yours
 keyGpgFilesMine() {
     command -v gpg &> /dev/null || return 0
     local file fingerprint
@@ -1806,8 +1722,6 @@ keyUnlock() {
     ssm_key_file="$key"
 }
 
-# wraps the age key <file> for the gpg <fingerprint> into keys/gpg_<fingerprint>, the public key
-# has to be in the keyring
 # keyWrapGpg <file> <fingerprint>
 keyWrapGpg() {
     local out="$ssm_root/$ssm_secrets_dir/keys/gpg_${2^^}"
@@ -1821,7 +1735,6 @@ keyWrapGpg() {
     fileLineEnsure "$ssm_root/$ssm_secrets_dir/keys/.gitignore" "!/gpg_${2^^}"
 }
 
-# wraps the age key <file> with a passphrase age asks for into keys/pass_<name>
 # keyWrapPassphrase <file> <name>
 keyWrapPassphrase() {
     local out="$ssm_root/$ssm_secrets_dir/keys/pass_$2"
@@ -1834,7 +1747,6 @@ keyWrapPassphrase() {
     fileLineEnsure "$ssm_root/$ssm_secrets_dir/keys/.gitignore" "!/pass_$2"
 }
 
-# the stores: every <store>.recipients in the secrets directory, by name
 storesRead() {
     local file
     for file in "$ssm_root/$ssm_secrets_dir"/*.recipients; do
@@ -1842,7 +1754,6 @@ storesRead() {
     done
 }
 
-# adds <pub> as <name> to the roster of <store>
 # rosterAdd <store> <name> <pub>
 rosterAdd() {
     local roster="$ssm_root/$ssm_secrets_dir/$1.recipients"
@@ -1851,7 +1762,6 @@ rosterAdd() {
     printf '# %s\n%s\n' "$2" "$3" >> "$roster"
 }
 
-# removes <pub> and the `# name` line right above it from the roster of <store>
 # rosterDrop <store> <pub>
 rosterDrop() {
     local roster="$ssm_root/$ssm_secrets_dir/$1.recipients" kept
@@ -1865,7 +1775,6 @@ rosterDrop() {
     printf '%s' "${kept:+"$kept"$'\n'}" > "$roster"
 }
 
-# replaces <old pub> with <new pub> in the roster of <store>, the name stays
 # rosterSwap <store> <old pub> <new pub>
 rosterSwap() {
     local roster="$ssm_root/$ssm_secrets_dir/$1.recipients" swapped
@@ -1874,7 +1783,6 @@ rosterSwap() {
     printf '%s\n' "$swapped" > "$roster"
 }
 
-# prints the `# name` above <pub> in any roster
 rosterNameOf() {
     local store
     while IFS= read -r store; do
@@ -1884,7 +1792,6 @@ rosterNameOf() {
     return 1
 }
 
-# prints the public key named <name> in any roster
 rosterPubOf() {
     local store
     while IFS= read -r store; do
@@ -1918,7 +1825,6 @@ storesRefresh() {
     return "$rc"
 }
 
-# adds a store to secretspec.toml (a provider of the same name) with its roster and ignores
 # storeCreate <root> <store>
 storeCreate() {
     local base="$1" store="$2" config="$1/secretspec.toml"
@@ -1934,8 +1840,6 @@ storeCreate() {
     fileLineEnsure "$base/$ssm_secrets_dir/.gitignore" "!/$store.recipients"
 }
 
-# creates what's missing of secretspec.toml, the secrets directory and the dev store in <root>,
-# existing files are kept
 # secretsScaffold <root> <project name>
 secretsScaffold() {
     local base="$1" project="${2//[^A-Za-z0-9_.-]/-}"
@@ -2007,8 +1911,6 @@ keyOptionsParse() {
     done
 }
 
-# without options a key is wrapped for the signing key's gpg fingerprint, with a passphrase if
-# there's none
 keyWrapDefaults() {
     (( ${#key_opt_gpg[@]} || key_opt_passphrase )) && return 0
     local fingerprint
@@ -2074,7 +1976,6 @@ modeOf_secretsInit() {
     printLog 'declare the secrets in secretspec.toml and store them with `secretspec set <NAME>`, commit secretspec.toml, .gitignore and '"$ssm_secrets_dir/"
 }
 
-# who can open which store
 modeOf_secretsKeys() {
     secretsAssertReady
     local store line name mine_pubs=""
@@ -2158,8 +2059,6 @@ secretsKeyAdd() {
     fi
 }
 
-# more copies of your key: for another gpg key of yours (its public key has to be in the keyring)
-# or with a passphrase
 # secretsKeyWrap [--gpg <fingerprint>]... [--passphrase]
 secretsKeyWrap() {
     keyOptionsParse "$@"
@@ -2182,7 +2081,6 @@ secretsKeyRotate() {
     gum confirm --default=false "replace your key '$name' and re-encrypt every store it's in?" || return 0
     keyGenerate || exit 1
 
-    # your copies: every gpg_ file of a key in this keyring and your pass_ file
     local -a fingerprints=()
     while IFS= read -r file; do fingerprints+=("${file##*/gpg_}"); done < <(keyGpgFilesMine)
     local passphrase=0
@@ -2195,7 +2093,6 @@ secretsKeyRotate() {
     for store in "${stores[@]}"; do
         rosterSwap "$store" "$old_pub" "$key_new_pub" || die "failed to update the $store roster"
     done
-    # decrypted with the old key, encrypted to the rosters with the new one
     storesRefresh "${stores[@]}" || die "not every store was re-encrypted, the old key still opens them: put $old_pub back in the rosters"
     for fingerprint in "${fingerprints[@]}"; do keyWrapGpg "$key_new_file" "$fingerprint" || exit 1; done
     (( passphrase )) && { keyWrapPassphrase "$key_new_file" "$name" || exit 1; }
@@ -2204,7 +2101,6 @@ secretsKeyRotate() {
     printLog "your key '$name' is replaced. wrapped copies for gpg keys not in this keyring still hold the old one, rewrap them from there or delete them"
 }
 
-# takes a key out of every roster, deletes its pass_ file and re-encrypts the stores without it
 # secretsKeyRm <name>
 secretsKeyRm() {
     local name="${1:-}" pub store

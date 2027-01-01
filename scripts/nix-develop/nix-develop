@@ -1,33 +1,43 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-if [[ ! -e "$PWD/flake.nix" ]]; then
-    echo "[error] no flake.nix found in '$PWD/flake.nix'" >&2
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printWarn() {
+    printf '\033[37m[\033[93mwarn\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
     exit 1
-fi
+}
 
-if command -v nix-pkgvercmp &> /dev/null; then
-    if ! nix-pkgvercmp; then
-        if command -v nix-sync-lock-from-nixos &> /dev/null; then
-            read -rp "[warn] nix revision versions are mismatched. sync now? [y/*]: " answer
-            if [[ "$answer" == "y" ]]; then
-                nix-sync-lock-from-nixos || exit 1
-            else
-                read -rp "[warn] continue without syncing? [y/*]: " answer
-                [[ "$answer" != "y" ]] && exit 1
-            fi
-        else
-            read -rp "[warn] nix revision versions are mismatched. continue? [y/*]: " answer
-            [[ "$answer" != "y" ]] && exit 1
-        fi
+# questionAsk <question>
+questionAsk() {
+    local answer
+    read -rp "$1 [y/*]: " answer
+    [[ "$answer" == y ]]
+}
+
+[[ -f flake.nix ]] || die "no flake.nix in '$PWD'"
+
+if ! command -v "nix-sync-lock-from-nixos" &> /dev/null; then
+    printWarn "nix-sync-lock-from-nixos is not available, can't compare nixpkgs with the one of nixos"
+    questionAsk "continue?" || exit 1
+elif ! nix-sync-lock-from-nixos --check; then
+    if questionAsk "sync nixpkgs with nixos now?"; then
+        nix-sync-lock-from-nixos --yes
+    else
+        questionAsk "continue without syncing?" || exit 1
     fi
-else
-    read -rp "[warn] 'nix-pkgvercmp' is not available. continue? [y/*]: " answer
-    [[ "$answer" != "y" ]] && exit 1
 fi
 
-if command -v sbx-shell &> /dev/null; then
+if command -v "sbx-shell" &> /dev/null; then
     exec sbx-shell nix-develop "$@"
 fi
 
-echo "[warn] 'sbx-shell' is not available, sandboxing is unavailable. falling back to 'nix develop'." >&2
-exec nix develop "$@"
+if ! command -v "nix" &> /dev/null; then die "nix is required"; fi
+printWarn "sbx-shell is not available, falling back to an unsandboxed nix develop"
+exec nix --extra-experimental-features 'nix-command flakes' develop "$@"

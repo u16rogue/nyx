@@ -9,14 +9,12 @@ ssm_tpl_flake_overlays=('inputs.bun2nix.overlays.default')
 ssm_tpl_flake_substituters=('https://nix-community.cachix.org')
 ssm_tpl_flake_trusted_keys=('nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=')
 
-# cwd is the stage root, has to create ./<name>
 ssm_tpl_scaffold() {
     bun init --yes "$1" < /dev/null || return 1
     # bun init adds agent rules when it detects claude/cursor, the project has its AGENTS.md
     rm -rf -- "$1/CLAUDE.md" "$1/.cursor"
 }
 
-# cwd is the staged subproject with the template files overlaid
 ssm_tpl_stage() {
     bun pm pkg set version="$2" scripts.postinstall="bun scripts/bun2nix.ts -o bun.lock.nix" || return 1
     # installs everything, the postinstall then generates bun.lock.nix from bun.lock

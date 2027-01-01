@@ -1,5 +1,0 @@
-**
-.*
-!/.gitignore
-!/nix-pkgvercmp
-!/package.nix

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 # Keeps one GitHub issue (label `nyx-security`) in sync with the latest
@@ -13,13 +12,26 @@ set -euo pipefail
 # When GITHUB_OUTPUT is set, writes `new_blocking` (new open critical/high
 # findings) and `stale` (pin older than NYX_MAX_PIN_AGE_DAYS) to it.
 
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
 report="${1:?missing report.json}"
 summary="${2:?missing summary.md}"
 LABEL="nyx-security"
 TITLE="Security: open findings"
 dry="${NYX_DRY_RUN:-0}"
 
-jq -e '.version == 1' "$report" > /dev/null || { echo "[err] $report is not a scan_hosts report" >&2; exit 1; }
+jq -e '.version == 1' "$report" > /dev/null || die "$report is not a scan_hosts report"
 
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
@@ -104,4 +116,4 @@ if [[ -s "$work/comment.md" ]]; then
     } > "$work/comment-final.md"
     gh issue comment "$number" --body-file "$work/comment-final.md" > /dev/null
 fi
-echo "[info] updated issue #$number ($new_count new findings)"
+printLog "updated issue #$number ($new_count new findings)"

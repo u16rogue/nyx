@@ -14,7 +14,6 @@ in {
         folders = lib.mapAttrs (_: folder: folder // {
             path = if lib.hasPrefix "/" folder.path then folder.path else "${config.users.users.${run_user}.home}/${folder.path}";
         }) (hostFolders host);
-        # Every device, with the names of the folders it takes part in
         peers = lib.mapAttrs (_: peer_host: {
             inherit (peer_host.syncthing) id;
             folders = builtins.attrNames (hostFolders peer_host);

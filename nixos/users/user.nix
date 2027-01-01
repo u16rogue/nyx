@@ -99,7 +99,6 @@
                 nyx.pkgs.mkignore
                 nyx.pkgs.moonlight-serve
                 nyx.pkgs.nix-develop
-                nyx.pkgs.nix-pkgvercmp
                 nyx.pkgs.nix-sync-lock-from-nixos
                 nyx.pkgs.nyx-gc
                 nyx.pkgs.nyxos

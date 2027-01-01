@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 # Adopts the `bot/flake-lock` proposal as your own signed commit on main, so
@@ -9,11 +8,23 @@ set -euo pipefail
 #
 # Usage: adopt_lock    (needs `gh`, run from main)
 
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+printLog() {
+    printf '\033[37m[log]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
 PROJECT_DIR="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
 cd "$PROJECT_DIR"
 
 BRANCH="bot/flake-lock"
-die() { echo "[err] $*" >&2; exit 1; }
 
 [[ "$(git branch --show-current)" == main ]] || die "switch to main first"
 git fetch --quiet origin main "$BRANCH"
@@ -50,4 +61,4 @@ if ! git cat-file commit HEAD | grep -q '^gpgsig'; then
     die "the commit was not signed, check your signing config; nothing was changed"
 fi
 
-echo "[info] adopted #$number as $(git rev-parse --short HEAD) (signed); review with 'git show --stat' and push when ready"
+printLog "adopted #$number as $(git rev-parse --short HEAD) (signed); review with 'git show --stat' and push when ready"

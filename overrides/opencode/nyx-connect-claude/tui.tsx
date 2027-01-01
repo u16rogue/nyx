@@ -354,7 +354,6 @@ export default Plugin.define({
         }))
       })
 
-      // Same layout as the built-in sidebar "Context" section it sits above.
       return (
         <Show when={usage() && (active() || usage()?.limits)}>
           <box>

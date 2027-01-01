@@ -25,8 +25,6 @@ local function optSet(win, name, value)
     vim.api.nvim_set_option_value(name, value, { win = win, scope = 'local' })
 end
 
--- [[ Reading the changes ]]
-
 -- one record per commit, \x1e ends a commit, \x1f a field, \x1c a file and \x1d a file's field
 local commit_template = table.concat({
     'change_id.shortest(8)', 'commit_id', 'author.name()', 'author.timestamp().format("%Y-%m-%d %H:%M")', 'description',
@@ -114,8 +112,6 @@ local function treesWrite(root, dir, commits, on_done)
     if #commits == 0 then on_done() else pump() end
 end
 
--- [[ The review ]]
-
 local function sideCreate(file, name, path)
     local buf = vim.api.nvim_create_buf(false, true)
     local stat = file and vim.uv.fs_lstat(file)
@@ -142,7 +138,6 @@ local function sideCreate(file, name, path)
     return buf, text
 end
 
--- [[ Who ]]
 -- On the after side, only the lines that come from the changes under review (lua/jj/who.lua).
 
 local function whoApply(st, index)
@@ -306,7 +301,6 @@ local function listRender(st)
     return math.min(math.max(width + 3, list_width.min), list_width.max)
 end
 
--- [[ The layout ]]
 -- The review is the file panel's buffer. A window showing it is split into the three panes,
 -- and they fold back into one window as soon as something else is shown in any of them.
 
@@ -435,8 +429,6 @@ local function reviewOpen(root, dir, commits, groups)
     vim.api.nvim_set_current_win(win)
     layoutSync(st)
 end
-
--- [[ Entry points ]]
 
 function M.close()
     local st = state

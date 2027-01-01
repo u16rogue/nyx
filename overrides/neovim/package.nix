@@ -1,5 +1,5 @@
 {
-    inputs, lib, vimUtils, vimPlugins, wrapNeovimUnstable, neovim-unwrapped, ripgrep, fd,
+    lib, vimPlugins, wrapNeovimUnstable, neovim-unwrapped, ripgrep, fd,
     ...
 }: wrapNeovimUnstable neovim-unwrapped {
     viAlias = true;
@@ -15,13 +15,7 @@
         (nvim-treesitter.withPlugins (p: with p; [
             bash diff gitcommit json make nix regex toml yaml
         ]))
-    ]
-    # Plugins missing from nixpkgs: add `inputs.<name> = { url = "github:owner/repo"; flake = false; };` to flake.nix and list <name> here.
-    ++ map (name: vimUtils.buildVimPlugin {
-        pname = name;
-        version = inputs.${name}.shortRev or "dirty";
-        src = inputs.${name};
-    }) [];
+    ];
     luaRcContent = ''
         vim.opt.runtimepath:prepend("${lib.fileset.toSource { root = ./.; fileset = lib.fileset.unions [ ./lua ./snippets.json ]; }}")
         vim.opt.runtimepath:append("${vimPlugins.nvim-treesitter}/runtime")

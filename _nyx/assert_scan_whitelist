@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 # Every vulnix whitelist entry must say why it exists and when it expires, so
@@ -7,15 +6,24 @@ set -euo pipefail
 #
 # Usage: assert_scan_whitelist [whitelist]    (default: _nyx/scan_whitelist.toml)
 
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
+
 PROJECT_DIR="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
 WHITELIST="${1:-$PROJECT_DIR/_nyx/scan_whitelist.toml}"
 MAX_DAYS="${NYX_WHITELIST_MAX_DAYS:-180}"
 
-[[ -f "$WHITELIST" ]] || { echo "[err] whitelist not found: $WHITELIST" >&2; exit 1; }
+[[ -f "$WHITELIST" ]] || die "whitelist not found: $WHITELIST"
 
-PYTHON="$(nix build --no-link --print-out-paths --inputs-from "$PROJECT_DIR" 'nixpkgs#python3^out')/bin/python3"
+python_bin="$(nix build --no-link --print-out-paths --inputs-from "$PROJECT_DIR" 'nixpkgs#python3^out')/bin/python3"
 
-"$PYTHON" - "$WHITELIST" "$MAX_DAYS" <<'EOF'
+"$python_bin" - "$WHITELIST" "$MAX_DAYS" <<'EOF'
 import datetime, sys, tomllib
 
 path, max_days = sys.argv[1], int(sys.argv[2])

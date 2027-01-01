@@ -1,4 +1,3 @@
-# enables host level requirements for hyprland.
 {
     flake.modules.nixos.hyprland-prerequisites = {
         programs.hyprland = {

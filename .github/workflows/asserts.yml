@@ -20,20 +20,6 @@ jobs:
       - name: Flake check
         run: nix flake check --all-systems
 
-  assert-state:
-    name: Assert state
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v14
-
-      - name: Assert state
-        run: bash _nyx/assert_state
-
   assert-templates:
     name: Assert templates
     runs-on: ubuntu-latest

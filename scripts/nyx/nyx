@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # This is mostly an "internal" helper script
+
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
+    exit 1
+}
 
 printHelp() {
     echo \
@@ -52,11 +62,7 @@ printHelp() {
 [[ -z "${1:-}" || "$1" == "help" || "$1" == "-h" || "$1" == "--help" ]] && { printHelp; exit 0; } # print help if no param or help mode and exit early
 
 
-printErr() {
-    echo "[err] $1" >&2
-}
-
-assertCommands() {
+commandsAssert() {
     local command_name
     local has_missing=0
 
@@ -70,18 +76,23 @@ assertCommands() {
     [[ "$has_missing" -eq 0 ]] || exit 1
 }
 
-assertInNyxCwd() {
+nyxCwdAssert() {
     if [[ ! -f "flake.nix" ]]; then
-        printErr "assertion failed must be ran within nix root directory"
-        exit 1
+        die "assertion failed must be ran within nix root directory"
     fi
 }
 
-trimStr() {
-    local s="$1"
-    s="${s#"${s%%[![:space:]]*}"}"
-    s="${s%"${s##*[![:space:]]}"}"
-    printf '%s' "$s"
+# hostnameResolve [override]
+hostnameResolve() {
+    local host_name="${1:-}" path
+    for path in /etc/hostname /proc/sys/kernel/hostname; do
+        [[ -z "$host_name" && -r "$path" ]] && host_name="$(< "$path")"
+    done
+    if [[ -z "$host_name" ]]; then
+        printErr "could not resolve hostname. provide it as a parameter instead"
+        return 1
+    fi
+    printf '%s\n' "$host_name"
 }
 
 # "type body" of an ssh public key, the comment is dropped since it may differ
@@ -93,12 +104,11 @@ pubNormalize() {
 
 modeHostKeygen() {
     # clanker wrote this. temp files are eh. will re-write this to all be done "in memory"
-    assertCommands "ssh-keygen" "rage" "mktemp" "rm"
+    commandsAssert "ssh-keygen" "rage" "mktemp" "rm"
 
     local temp_dir key_path public_key age_key
     if ! temp_dir="$(mktemp -d)"; then
-        printErr "failed to create temporary directory"
-        exit 1
+        die "failed to create temporary directory"
     fi
 
     trap 'rm -rf -- "$temp_dir"' EXIT
@@ -106,19 +116,16 @@ modeHostKeygen() {
 
     key_path="$temp_dir/ssh_host_ed25519_key"
     if ! ssh-keygen -q -t ed25519 -N "" -C "" -f "$key_path" > /dev/null; then
-        printErr "failed to generate host key"
-        exit 1
+        die "failed to generate host key"
     fi
 
     if [[ ! -r "${key_path}.pub" ]]; then
-        printErr "failed to read generated public key"
-        exit 1
+        die "failed to read generated public key"
     fi
     public_key="$(< "${key_path}.pub")"
 
     if ! age_key="$(rage -p -a -e < "$key_path")"; then
-        printErr "failed to encrypt sk"
-        exit 1
+        die "failed to encrypt sk"
     fi
 
     printf "pub = \"%s\"; prv = { age = ''\n%s\n''; };\n" \
@@ -127,23 +134,20 @@ modeHostKeygen() {
 }
 
 modeHostPrkEnc() {
-    assertCommands "rage"
+    commandsAssert "rage"
     local key_path="/etc/ssh/ssh_host_ed25519_key"
     if [[ ! -f "$key_path" ]]; then
-        printErr "no host key"
-        exit 1
+        die "no host key"
     fi
 
     local age_key
     if [[ -r "$key_path" ]]; then
         if ! age_key=$(rage -p -a -e < "$key_path"); then
-            printErr "failed to encrypt sk"
-            exit 1
+            die "failed to encrypt sk"
         fi
     else
         if ! age_key=$(sudo sh -c 'rage -p -a -e < "$1"' sh "$key_path"); then
-            printErr "failed to encrypt sk"
-            exit 1
+            die "failed to encrypt sk"
         fi
     fi
 
@@ -152,22 +156,11 @@ modeHostPrkEnc() {
 }
 
 modeHostKeysMatchCheck() {
-    assertCommands "nix" "ssh-keygen"
-    assertInNyxCwd
+    commandsAssert "nix" "ssh-keygen"
+    nyxCwdAssert
 
-    local host_name="${1:-}"
-    if [[ -z "$host_name" ]]; then
-        if [[ -r /etc/hostname ]]; then
-            host_name="$(< /etc/hostname)"
-        elif [[ -r /proc/sys/kernel/hostname ]]; then
-            host_name="$(< /proc/sys/kernel/hostname)"
-        fi
-    fi
-
-    if [[ -z "$host_name" ]]; then
-        printErr "cant resolve hostname"
-        exit 1
-    fi
+    local host_name
+    host_name="$(hostnameResolve "${1:-}")" || exit 1
 
     local sk_path="/etc/ssh/ssh_host_ed25519_key"
     local pk_path="${sk_path}.pub"
@@ -231,22 +224,11 @@ modeHostKeysMatchCheck() {
 }
 
 modeHostNyxValidateSk() {
-    assertCommands "nix" "rage" "ssh-keygen"
-    assertInNyxCwd
+    commandsAssert "nix" "rage" "ssh-keygen"
+    nyxCwdAssert
 
-    local host_name="${1:-}"
-    if [[ -z "$host_name" ]]; then
-        if [[ -r /etc/hostname ]]; then
-            host_name="$(< /etc/hostname)"
-        elif [[ -r /proc/sys/kernel/hostname ]]; then
-            host_name="$(< /proc/sys/kernel/hostname)"
-        fi
-    fi
-
-    if [[ -z "$host_name" ]]; then
-        printErr "cant resolve hostname"
-        exit 1
-    fi
+    local host_name
+    host_name="$(hostnameResolve "${1:-}")" || exit 1
 
     local has_err=0
 
@@ -290,13 +272,12 @@ modeHostNyxValidateSk() {
 }
 
 modeHostApplyKeys() {
-    assertCommands "nix" "rage" "ssh-keygen" "mktemp" "chmod" "ln" "rm"
-    assertInNyxCwd
+    commandsAssert "nix" "rage" "ssh-keygen" "mktemp" "chmod" "ln" "rm"
+    nyxCwdAssert
 
     local path_output="${1:-"/persist/etc/ssh"}"
     if [[ ! -d "$path_output" ]]; then
-        printErr "invalid output path"
-        exit 1
+        die "invalid output path"
     fi
 
     local path_sk="$path_output/ssh_host_ed25519_key"
@@ -304,12 +285,13 @@ modeHostApplyKeys() {
     local has_err=0 tmp_sk="" tmp_pk="" derived_pk=""
 
     # shellcheck disable=SC2329 # invoked by the EXIT trap below
-    cleanupHostApplyKeys() {
+    hostApplyKeysCleanup() {
         [[ -z "$tmp_sk" ]] || rm -f -- "$tmp_sk"
         [[ -z "$tmp_pk" ]] || rm -f -- "$tmp_pk"
     }
-    trap cleanupHostApplyKeys EXIT
+    trap hostApplyKeysCleanup EXIT
 
+    local kpath
     for kpath in "$path_sk" "$path_pk"; do
         if [[ -e "$kpath" || -L "$kpath" ]]; then
             printErr "$kpath already exists."
@@ -318,86 +300,67 @@ modeHostApplyKeys() {
     done
     [[ "$has_err" -ne 0 ]] && exit 1
 
-    local host_name="${2:-}"
-    if [[ -z "$host_name" ]]; then
-        if [[ -r /etc/hostname ]]; then
-            host_name="$(< /etc/hostname)"
-        elif [[ -r /proc/sys/kernel/hostname ]]; then
-            host_name="$(< /proc/sys/kernel/hostname)"
-        else
-            printErr "could not resolve hostname. provide it as a parameter instead"
-            exit 1
-        fi
-    fi
+    local host_name
+    host_name="$(hostnameResolve "${2:-}")" || exit 1
 
+    local host_pk
     if ! host_pk="$(nix eval --raw ".#nyx.nixos.hosts.\"$host_name\".keys.pub" 2>/dev/null)"; then
-        printErr "cannot retrieve public nyx host key entry for hostname"
-        exit 1
+        die "cannot retrieve public nyx host key entry for hostname"
     fi
 
+    local host_sk_age
     if ! host_sk_age="$(nix eval --raw ".#nyx.nixos.hosts.\"$host_name\".keys.prv.age" 2>/dev/null)"; then
-        printErr "cannot retrieve private nyx host key entry for hostname"
-        exit 1
+        die "cannot retrieve private nyx host key entry for hostname"
     fi
 
     umask 077
     if ! tmp_sk="$(mktemp "$path_output/.ssh_host_ed25519_key.XXXXXX")"; then
-        printErr "failed to create private key temporary file"
-        exit 1
+        die "failed to create private key temporary file"
     fi
     if ! tmp_pk="$(mktemp "$path_output/.ssh_host_ed25519_key.pub.XXXXXX")"; then
-        printErr "failed to create public key temporary file"
-        exit 1
+        die "failed to create public key temporary file"
     fi
 
     if ! printf '%s\n' "$host_sk_age" | rage -d > "$tmp_sk"; then
-        printErr "failed to decrypt sk age entry"
-        exit 1
+        die "failed to decrypt sk age entry"
     fi
 
     if ! derived_pk="$(ssh-keygen -y -P "" -f "$tmp_sk")"; then
-        printErr "failed to derive public key from decrypted private key"
-        exit 1
+        die "failed to derive public key from decrypted private key"
     fi
     if [[ "$(pubNormalize "$derived_pk")" != "$(pubNormalize "$host_pk")" ]]; then
-        printErr "decrypted private key does not match registered public key"
-        exit 1
+        die "decrypted private key does not match registered public key"
     fi
     if ! printf '%s\n' "$host_pk" > "$tmp_pk"; then
-        printErr "failed to prepare public key"
-        exit 1
+        die "failed to prepare public key"
     fi
     chmod 0600 "$tmp_sk"
     chmod 0644 "$tmp_pk"
 
     # Hard links fail if either destination appeared after the initial check.
     if ! ln -- "$tmp_sk" "$path_sk"; then
-        printErr "failed to install private key; destination already exists"
-        exit 1
+        die "failed to install private key; destination already exists"
     fi
     if ! ln -- "$tmp_pk" "$path_pk"; then
         rm -f -- "$path_sk"
-        printErr "failed to install public key; destination already exists"
-        exit 1
+        die "failed to install public key; destination already exists"
     fi
 
     exit 0
 }
 
 modeUserMakeSecret() {
-    assertCommands "nix" "jq" "rage"
-    assertInNyxCwd
+    commandsAssert "nix" "jq" "rage"
+    nyxCwdAssert
 
     local username="${1:-}"
     if [[ -z "$username" ]]; then
-        printErr "missing user"
-        exit 1
+        die "missing user"
     fi
 
     local hosts_json
     if ! hosts_json="$(nix eval --json '.#nyx.nixos.hosts' --apply 'hosts: builtins.mapAttrs (_: host: { users = builtins.map (user: user.name) host.users; pub = host.keys.pub; }) hosts' 2>/dev/null)"; then
-        printErr "failed to evaluate nyx host registrations"
-        exit 1
+        die "failed to evaluate nyx host registrations"
     fi
 
     local -a recipients
@@ -409,8 +372,7 @@ modeUserMakeSecret() {
         ' <<< "$hosts_json"
     )
     if [[ "${#recipients[@]}" -eq 0 ]]; then
-        printErr "no hosts assigned to user '$username'"
-        exit 1
+        die "no hosts assigned to user '$username'"
     fi
 
     local -a rage_args=("-e" "-a")
@@ -423,40 +385,35 @@ modeUserMakeSecret() {
 }
 
 modeHostSyncthingKeygen() {
-    assertCommands "nix" "rage" "syncthing" "mktemp" "rm"
-    assertInNyxCwd
+    commandsAssert "nix" "rage" "syncthing" "mktemp" "rm"
+    nyxCwdAssert
 
     local host="${1:-}"
     if [[ -z "$host" ]]; then
-        printErr "missing hostname"
-        exit 1
+        die "missing hostname"
     fi
 
     local pub
     if ! pub="$(nix eval --raw ".#nyx.nixos.hosts.\"$host\".keys.pub" 2>/dev/null)"; then
-        printErr "failed to evaluate the public key of host '$host'"
-        exit 1
+        die "failed to evaluate the public key of host '$host'"
     fi
 
     # The plaintext key must only ever touch memory
     local tmp_dir
     if ! tmp_dir="$(mktemp -d -p /dev/shm)"; then
-        printErr "failed to create a temporary directory in /dev/shm"
-        exit 1
+        die "failed to create a temporary directory in /dev/shm"
     fi
     # shellcheck disable=SC2064
     trap "rm -rf -- '$tmp_dir'" EXIT
 
     local id
     if ! syncthing generate --home "$tmp_dir" > /dev/null 2>&1 || ! id="$(syncthing device-id --home "$tmp_dir")"; then
-        printErr "failed to generate a syncthing identity"
-        exit 1
+        die "failed to generate a syncthing identity"
     fi
 
     local key_age
     if ! key_age="$(rage -e -a -r "$pub" < "$tmp_dir/key.pem")"; then
-        printErr "failed to encrypt the syncthing key"
-        exit 1
+        die "failed to encrypt the syncthing key"
     fi
 
     local indent="                "
@@ -483,8 +440,6 @@ case "${1:-}" in
     host-syncthing-keygen) modeHostSyncthingKeygen "${@:2}";;
     user-make-secret) modeUserMakeSecret "${@:2}";;
     *)
-        # help mode is handled early.
-        printErr "invalid mode '$1'"
-        exit 1
+        die "invalid mode '$1'"
     ;;
 esac

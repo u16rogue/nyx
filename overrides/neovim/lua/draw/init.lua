@@ -34,8 +34,6 @@ local function clamp(v, lo, hi)
     return math.max(lo, math.min(hi, v))
 end
 
--- [[ Buffer ]]
-
 local function stateSync(st)
     local tick = vim.api.nvim_buf_get_changedtick(st.buf)
     if not st.model or st.tick ~= tick then
@@ -91,7 +89,6 @@ local function cursorSet(st, x, y)
     end)
 end
 
--- [[ Selection ]]
 -- { shape, key } for one shape, { rect = { x1, y1, x2, y2 } } for a region
 
 local function highlightSet(st, cells, rect)
@@ -173,8 +170,6 @@ local function selIndices(st)
     return indices
 end
 
--- [[ Geometry ]]
-
 local function boxContains(box, x, y)
     return x >= box.x and x < box.x + box.w and y >= box.y and y < box.y + box.h
 end
@@ -190,7 +185,6 @@ local function lineContains(line, x, y)
     return false
 end
 
--- The smallest box that contains a cell, and its index.
 local function boxInnermost(shapes, x, y)
     local found, found_i
     for i, shape in ipairs(shapes) do
@@ -328,7 +322,6 @@ local function frameMove(base, rect, picked, dx, dy)
     return frame, dx, dy
 end
 
--- [[ Gestures ]]
 -- A gesture runs from press to release. Its frames are all computed from the model at the press.
 
 local function selectPress(st, g, x, y)
@@ -429,7 +422,6 @@ local function gestureFrame(st, g, x, y)
         return frame
     end
 
-    -- resize
     local frame, copies = model.modelFork(g.base)
     local box = copies[g.index]
     local x1, y1, x2, y2 = math.min(g.fixed[1], x), math.min(g.fixed[2], y), math.max(g.fixed[1], x), math.max(g.fixed[2], y)
@@ -448,7 +440,6 @@ local function gestureFrame(st, g, x, y)
     return frame
 end
 
--- Puts the cursor on a cell, adding the lines it takes to get there.
 local function textCursor(st, x, y)
     local count = vim.api.nvim_buf_line_count(st.buf)
     if y >= count then
@@ -512,11 +503,8 @@ function M.release(buf)
     end
 end
 
--- [[ Actions ]]
-
 local barUpdate
 
--- Applies fn to a copy of every selected shape as one undo step.
 local function selEdit(st, fn)
     local indices = selIndices(st)
     if #indices == 0 then return false end
@@ -547,7 +535,6 @@ local function styleCycle(st)
     barUpdate(st)
 end
 
--- none, end, both, start
 local function endsCycle(st)
     selEdit(st, function(shape)
         if shape.kind ~= 'line' then return end
@@ -612,7 +599,6 @@ local function actionRun(st, item)
     end
 end
 
--- [[ Bar ]]
 -- The winbar lists the tools. It is clicked through the same mouse mapping as the canvas, so the
 -- columns of every entry are kept.
 
@@ -637,8 +623,6 @@ barUpdate = function(st)
     st.bar_spans = spans
     optSet(st.win, 'winbar', table.concat(parts))
 end
-
--- [[ Mouse ]]
 
 -- The cell under the mouse, or nil and the window column when it is on the winbar.
 local function mouseCell(st)
@@ -681,8 +665,6 @@ local function mouseHandle(kind)
     end
 end
 
--- [[ Mode ]]
-
 function M.active(buf)
     return states[buf or vim.api.nvim_get_current_buf()] ~= nil
 end
@@ -710,7 +692,6 @@ function M.start()
         st.saved_opts[name] = optGet(win, name)
         optSet(win, name, value)
     end
-    -- completion popups and indent guides get in the way of drawing
     st.saved_completion = vim.b[buf].completion
     vim.b[buf].completion = false
     pcall(function() require('ibl').setup_buffer(buf, { enabled = false }) end)

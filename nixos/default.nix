@@ -37,7 +37,7 @@
                 documentation.info.enable = lib.mkDefault false;
                 # Enforced
                 nix.settings.experimental-features = [ "nix-command" "flakes" "pipe-operators" ];
-                networking.hostName = "${hostname}";
+                networking.hostName = hostname;
                 users.mutableUsers = false;
                 networking.firewall.enable = true;
                 nixpkgs.config.allowUnfree = true;
@@ -75,12 +75,8 @@
                 };
 
                 assertions = let
-                    assertFileSystemMountPoint = mount_point: {
-                        assertion = config.fileSystems ? "${mount_point}"
-                            && config.fileSystems."${mount_point}" ? device
-                            && config.fileSystems."${mount_point}".device != ""
-                            && config.fileSystems."${mount_point}" ? fsType
-                            && config.fileSystems."${mount_point}".fsType != "";
+                    assertFileSystemMountPoint = mount_point: let fs = config.fileSystems.${mount_point} or {}; in {
+                        assertion = (fs.device or "") != "" && (fs.fsType or "") != "";
                         message = "nyx host '${hostname}' must provide a ${mount_point} filesystem device and type.";
                     };
                 in [
@@ -110,12 +106,10 @@
             { imports = lib.flip lib.mapAttrsToList nyxhost_users (_: nyxhost_user: nyxhost_user.host-configuration); }
             # User password builder
             ({ config, pkgs, ... }: let deriveAgeAttr = username: "nyx.secrets.user.${username}.password"; in {
-                # Create and register the password as a secret
                 age.secrets = lib.flip lib.mapAttrs' nyxhost_users (username: nyxhost_user: lib.nameValuePair (deriveAgeAttr username) {
                     file = pkgs.writeText (deriveAgeAttr username) nyxhost_user.password;
                     mode = "0400";
                 });
-                # Set that registered secret as the user's password file
                 users.users = lib.flip lib.mapAttrs nyxhost_users (username: _: { hashedPasswordFile = config.age.secrets."${deriveAgeAttr username}".path; });
             })
             # Ephemeral file system preservation builder
@@ -131,11 +125,9 @@
                 preservation = {
                     enable = true;
                     preserveAt."/persist" = {
-                        files = nyxhost.ephemeralfs.preserve.files;
-                        directories = nyxhost.ephemeralfs.preserve.directories;
+                        inherit (nyxhost.ephemeralfs.preserve) files directories;
                         users = lib.flip lib.mapAttrs nyxhost_users (_: nyxuser: {
-                            files = nyxuser.ephemeralfs.preserve.files;
-                            directories = nyxuser.ephemeralfs.preserve.directories;
+                            inherit (nyxuser.ephemeralfs.preserve) files directories;
                         });
                     };
                     preserveAt.${partial_current} = lib.mkIf has_partial {
@@ -210,6 +202,7 @@
     };
 
     options.nyx.nixos = let
+        age_armor_type = lib.types.strMatching "^-----BEGIN AGE ENCRYPTED FILE-----\n([A-Za-z0-9+/=]+\n)+-----END AGE ENCRYPTED FILE-----\n?$";
         # Keyed by folder name, every device with the same name shares that folder
         syncthing_folders_type = lib.types.attrsOf (lib.types.submodule {
             options.enable = lib.mkOption {
@@ -351,7 +344,7 @@
                             description = "Encrypted backup of the host private key. It is verified by deriving its public key and comparing it with `pub`.";
                             type = lib.types.submodule {
                                 options.age = lib.mkOption {
-                                    type = lib.types.strMatching "^-----BEGIN AGE ENCRYPTED FILE-----\n([A-Za-z0-9+/=]+\n)+-----END AGE ENCRYPTED FILE-----\n?$";
+                                    type = age_armor_type;
                                     description = "Symmetric armored encrypted backup of the host private key.";
                                     example = ''
                                         -----BEGIN AGE ENCRYPTED FILE-----
@@ -398,7 +391,7 @@
                         };
                         options.key.age = lib.mkOption {
                             description = "Private key of the device, encrypted for `keys.pub`.";
-                            type = lib.types.strMatching "^-----BEGIN AGE ENCRYPTED FILE-----\n([A-Za-z0-9+/=]+\n)+-----END AGE ENCRYPTED FILE-----\n?$";
+                            type = age_armor_type;
                         };
                         options.folders = lib.mkOption {
                             description = "Folders synced by this host, with absolute paths. An entry replaces the one of the same name from the host's users.";
@@ -438,7 +431,7 @@
                     default = {};
                 };
                 options.password = lib.mkOption {
-                    type = lib.types.strMatching "^-----BEGIN AGE ENCRYPTED FILE-----\n([A-Za-z0-9+/=]+\n)+-----END AGE ENCRYPTED FILE-----\n?$";
+                    type = age_armor_type;
                     description = "Host recipient encrypted of the user's password hash.";
                     example = ''
                         -----BEGIN AGE ENCRYPTED FILE-----

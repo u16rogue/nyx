@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
 # gets a windows machine on the lan into this machine's moonlight: prints an `irm | iex` one-liner
 # that installs sunshine on windows, gives its web ui the credentials generated here and reports back.
 # this machine then asks for pairing with `moonlight pair` and windows answers with the pin through
 # sunshine's local api, nobody types one. the web ui password is generated once and persisted, the
 # setup url and the pin are new on every run. stays up until interrupted, any number of machines can be
 # set up one after another.
-
-set -o pipefail
 
 printErr() {
     printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2

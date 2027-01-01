@@ -80,7 +80,6 @@ for key, direction in pairs({ A = "l", D = "r", W = "u", S = "d" }) do
     hl.bind(mainMod .. " + " .. key, function() return focusDirection(direction) end)
 end
 
--- Waybar starts hidden: toggle on modifier press, then toggle back on release.
 -- Uses the raw key event rather than binds: since 0.57 a `SUPER + SUPER_L` release bind
 -- doesn't match while another key is still held (e.g. releasing Super before 1 on a quick Super+1).
 local SUPER_L_KEYCODE = 133 -- xkb keycode (evdev KEY_LEFTMETA 125 + 8)

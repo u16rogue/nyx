@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Generations of the partially preserved directories (`ephemeralfs.preserve.partial`).
 #
@@ -80,7 +81,6 @@ linkSet() {
     ln -sfnT -- "generation/$2" "$link.tmp" && mv -fT -- "$link.tmp" "$link"
 }
 
-# Create an empty generation and print its name.
 generationCreate() {
     local name
     name="$(date -u +%Y%m%dT%H%M%SZ)" || return 1

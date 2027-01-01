@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-system_profile="/nix/var/nix/profiles/system"
-system_generations_kept=3
+SYSTEM_PROFILE="/nix/var/nix/profiles/system"
+SYSTEM_GENERATIONS_KEPT=3
 
 printErr() {
     printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
@@ -50,8 +51,8 @@ else
     printLog "nyx-efsp is not installed, skipping"
 fi
 
-printLog "keeping the last $system_generations_kept system generations (sudo)"
-if ! sudo nix-env --profile "$system_profile" --delete-generations "+$system_generations_kept"; then
+printLog "keeping the last $SYSTEM_GENERATIONS_KEPT system generations (sudo)"
+if ! sudo nix-env --profile "$SYSTEM_PROFILE" --delete-generations "+$SYSTEM_GENERATIONS_KEPT"; then
     die "failed to delete old system generations"
 fi
 
