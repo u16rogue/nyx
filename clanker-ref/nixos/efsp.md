@@ -16,7 +16,6 @@
 ## Gotchas
 
 - Nobody creates the source directory of a bind mount explicitly. systemd does it when it starts a bind mount unit, tmpfiles fixes the ownership afterwards. Both follow the `current` symlink.
-- `nixos/nyxos-install/manifest.nix` renders every rule of `systemd.tmpfiles.settings.preservation` into the installer. Rules under `/persist/.partial/` are filtered out there, otherwise the installer would create `current` as a real directory and `nyx-efsp boot` would refuse it.
 - The same volatile parent (`/home/user/.nyx`) gets a tmpfiles rule from both preservation roots. They merge because the values are equal. A different mode on one side would be an eval error.
 
 ## Nested in a preserved directory
@@ -27,7 +26,7 @@ The app caches of the fake roots (`nixos/users/user.nix`) are partial mounts ins
 - The inner mount also shows at the outer directory's path in `/persist` (`/persist/home/user/.nyx/app-fake-root/<app>/.../.cache` is the generation's directory while the system runs), the outer bind mount is a peer of `/persist`. A live copy of `/persist` includes the caches, and what is in `/persist` under such a mount point can't be inspected. A check that compares a mount target with its `/persist` path has to compare with the generation first, comparing with `/persist` first made all nested mounts look like fully preserved ones.
 - The same directory getting a rule as a preserved directory from one root and as a parent from the other evaluates fine, the rules are equal.
 - Every parent of a nested path gets a `d` rule with mode 0755, on both sides. tmpfiles applies it to existing directories, so an app's 0700 directory (`.config/vesktop`) is loosened at boot. The home itself is 0700, a host directory that matters gets an explicit `mode` (`/var/lib/NetworkManager`).
-- A space in the path (`Code Cache`) is fine: the unit name is escaped, `What=`/`Where=` take the rest of the line, nixpkgs and the installer manifest quote the tmpfiles path.
+- A space in the path (`Code Cache`) is fine: the unit name is escaped, `What=`/`Where=` take the rest of the line, nixpkgs quotes the tmpfiles path.
 - Turning an existing preserved subdirectory into a partial one hides its content in `/persist` under the mount. Move it into the generation `next` points to before the reboot, never through `current/...` by hand.
 - The tmpfs root holds next to nothing on a desktop host (under 1M on mistylake). What is worth looking for is on `/persist` already, a `du` of the root finds no candidates.
 
