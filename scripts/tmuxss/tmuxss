@@ -1,34 +1,26 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-if ! command -v "tmux" &> /dev/null; then
-    echo "[error] no tmux" >&2
+printErr() {
+    printf '\033[37m[\033[91merr\033[37m]\033[0m %s\n' "$1" >&2
+}
+
+die() {
+    printErr "$1"
     exit 1
+}
+
+if ! command -v "tmux" &> /dev/null; then die "tmux is required"; fi
+[[ -n "${1:-}" ]] || die "missing directory, usage: tmuxss <directory>"
+[[ -d "$1" ]] || die "'$1' is not a directory"
+
+session_dir="$(realpath -s -- "$1")"
+session_name="${session_dir##*/}"
+# tmux replaces these itself, a target with them would mean a window or pane
+session_name="${session_name//[.:]/_}"
+
+tmux new-session -d -s "$session_name" -A -c "$session_dir" || die "failed to create the session"
+
+if [[ -L "$session_dir/.nyx-sbx/ptr" ]] && command -v "nix-develop" &> /dev/null; then
+    tmux send-keys -t "$session_name" "nix-develop" C-m || die "failed to enter nix-develop"
 fi
-
-if [ -z "${1:-}" ]; then
-    echo "[error] missing directory. Usage: $0 <directory>" >&2
-    exit 1
-fi
-
-SESSION_DIR=$(realpath "$1")
-if [ ! -d "$SESSION_DIR" ]; then
-    echo "[error] invalid directory. Not found: $SESSION_DIR" >&2
-    exit 1
-fi
-
-SESSION_NAME=$(basename "$1")
-
-# Session
-if ! tmux new-session -d -s "$SESSION_NAME" -A -c "$SESSION_DIR"; then
-    echo "[error] failed to create new session" >&2
-    exit 1
-fi
-
-if [[ -L "$SESSION_DIR/.nyx-sbx/ptr" ]] && command -v nix-develop &> /dev/null; then
-    if ! tmux send-keys -t "$SESSION_NAME" "nix-develop" C-m; then
-        echo "[warn] failed to to auto enter nix-develop" >&2
-        exit 1
-    fi
-fi
-
-exit 0

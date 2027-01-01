@@ -4,7 +4,7 @@
 # and the .ssm templating will be automatically ignored
 # use the `ssm` script stored to control the templating further
 
-[[ ! -f "$PWD/init" && ! -f "$PWD/.ssm/ssm" ]] && {
+[[ ! -f "$PWD/init" || ! -f "$PWD/.ssm/ssm" ]] && {
     echo "[err] you must execute this init script within the directory" >&2
     exit 1
 }

@@ -1552,7 +1552,9 @@ modeOf_add() {
         addStep host_steps git-add "git add -- ${tracked[*]@Q}"
     fi
     (( ${#flake_inputs[@]} )) && addStep host_steps flake-lock "nix flake lock"
-    addSandboxEntryStep "$has_sbx" default
+    local frag
+    frag="$(sed -nE 's/^ *export NIX_FRAGMENT="([A-Za-z0-9_-]+)"$/\1/; T; p; q' "$ssm_root/flake.nix")"
+    addSandboxEntryStep "$has_sbx" "${frag:-default}"
     (( has_git )) && addStep host_steps git-add-final "git add -- ${subprojects[*]@Q} && { [[ ! -f flake.lock ]] || git add -- flake.lock; }"
 
     commitStage "${force_entries[@]}" || die "failed to move the rendered subproject(s) into place"

@@ -211,7 +211,7 @@
             env = {
                 HOME = sloth.env "HOME";
                 XDG_RUNTIME_DIR = sloth.runtimeDir;
-                XDG_CURRENT_DESKTOP = sloth.env "XDG_CURRENT_DESKTOP";
+                XDG_CURRENT_DESKTOP = sloth.envOr "XDG_CURRENT_DESKTOP" "";
                 WAYLAND_DISPLAY = sloth.envOr "WAYLAND_DISPLAY" "wayland-0";
                 QT_QPA_PLATFORM = "wayland";
                 TMPDIR = "/tmp";

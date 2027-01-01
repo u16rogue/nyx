@@ -21,10 +21,7 @@ in (mkNixPak {
             clearEnv = true;
             newSession = true;
             dieWithParent = true;
-            sockets = {
-                wayland = true;
-                x11 = true;
-            };
+            sockets.wayland = true;
             bind.ro = [
                 [ "/etc/zoneinfo" "/usr/share/zoneinfo" ]
                 "/etc/nsswitch.conf"
@@ -48,7 +45,7 @@ in (mkNixPak {
             env = {
                 HOME = sloth.env "HOME";
                 XDG_RUNTIME_DIR = sloth.runtimeDir;
-                XDG_CURRENT_DESKTOP = sloth.env "XDG_CURRENT_DESKTOP";
+                XDG_CURRENT_DESKTOP = sloth.envOr "XDG_CURRENT_DESKTOP" "";
                 WAYLAND_DISPLAY = sloth.envOr "WAYLAND_DISPLAY" "wayland-0";
                 LD_LIBRARY_PATH = "/run/host-nss"; # where glibc finds libnss_mdns4_minimal
             };
