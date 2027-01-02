@@ -190,8 +190,10 @@
         in {
             hostname = nyxhost.deploy.address;
             profiles.system = {
-                sshUser = "root";
+                sshUser = nyxhost.deploy.user;
                 user = "root";
+                interactiveSudo = true;
+                remoteBuild = true; # the host only takes unsigned builds from a trusted user, which is root without a password
                 path = pkgs.deploy-rs.lib.activate.nixos self.nixosConfigurations.${hostname};
             };
         }))
@@ -334,12 +336,16 @@
                     type = lib.types.deferredModule;
                 };
                 options.deploy = lib.mkOption {
-                    description = "Makes this host deployable with `nyxos deploy`. Its configuration has to let the deployer's ssh key in as root.";
+                    description = "Makes this host deployable with `nyxos deploy`.";
                     type = lib.types.nullOr (lib.types.submodule {
                         options.address = lib.mkOption {
                             description = "Address ssh reaches the host at.";
                             type = lib.types.str;
                             example = "host.local";
+                        };
+                        options.user = lib.mkOption {
+                            description = "User to ssh in as, it has to be able to sudo with a password.";
+                            type = lib.types.str;
                         };
                     });
                     default = null;

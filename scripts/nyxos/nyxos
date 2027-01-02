@@ -33,10 +33,13 @@ modes:
         The flake defaults to the working directory, the host to this one.
         sudo is asked for before the build and only used for the activation.
 
-    deploy <host> [--from <flake>] [deploy-rs options]
-        Build a host here and activate it over ssh with deploy-rs. It rolls
-        itself back when it can't be reached afterwards. The host needs a
-        `nyx.nixos.hosts.<host>.deploy` entry.
+    deploy <host> [-i <key>] [--from <flake>] [deploy-rs options]
+        Build a host on itself over ssh and activate it with deploy-rs. Its
+        sudo password is asked for before the build and only used for the
+        activation. It rolls itself back when it can't be reached afterwards. The host needs a `nyx.nixos.hosts.<host>.deploy`
+        entry.
+        -i        ssh key to log in with. A passphrase is asked for once, your
+                  ssh-agent and ssh config aren't needed.
         --from    defaults to what is pushed to github:u16rogue/nyx
                   (NYXOS_DEPLOY_FLAKE), the working directory is writable by
                   the sandbox. `--from .` deploys it anyway.
@@ -66,6 +69,7 @@ if [[ "$1" == deploy ]]; then
     if ! command -v "deploy" &> /dev/null; then missing_cmds+=("deploy"); missing_pkgs+=("nixpkgs#deploy-rs"); fi
     if ! command -v "jq" &> /dev/null; then missing_cmds+=("jq"); missing_pkgs+=("nixpkgs#jq"); fi
     if ! command -v "ssh" &> /dev/null; then missing_cmds+=("ssh"); missing_pkgs+=("nixpkgs#openssh"); fi
+    if ! command -v "script" &> /dev/null; then missing_cmds+=("script"); missing_pkgs+=("nixpkgs#util-linux"); fi
 fi
 if (( ${#missing_cmds[@]} )); then
     if [[ -n "${_SOFTDEPS_REEXEC:-}" ]]; then die "still missing after nix shell: ${missing_cmds[*]}"; fi
@@ -73,10 +77,9 @@ if (( ${#missing_cmds[@]} )); then
     _SOFTDEPS_REEXEC=1 exec nix "${NIX_FLAGS[@]}" shell --inputs-from "$script_dir" "${missing_pkgs[@]}" --command "${BASH_SOURCE[0]}" "$@"
 fi
 
-# the link also keeps the build from being garbage collected until it's activated
-# installableBuild <installable> <out link>
+# installableBuild <installable> <nix flags...>
 installableBuild() {
-    rom build "$1" -- "${NIX_FLAGS[@]}" --out-link "$2" || die "failed to build $1"
+    rom build "$1" -- "${NIX_FLAGS[@]}" "${@:2}" || die "failed to build $1"
 }
 
 # modeSystem <switch|boot|test|build> [flake[#host]]
@@ -96,7 +99,7 @@ modeSystem() {
     local installable="${target%%"#"*}#nixosConfigurations.\"$host\".config.system.build.toplevel"
 
     if [[ "$mode" == build ]]; then
-        installableBuild "$installable" result
+        installableBuild "$installable" --out-link result
         return
     fi
     mkfifo "$tmp_dir/request" "$tmp_dir/ready"
@@ -109,28 +112,49 @@ modeSystem() {
     exec 8> "$tmp_dir/request" 9< "$tmp_dir/ready"
     read -r _ <&9 || die "sudo authentication failed"
 
-    installableBuild "$installable" "$tmp_dir/system" 8>&- 9<&-
+    # the link keeps the build from being garbage collected until it's activated
+    installableBuild "$installable" --out-link "$tmp_dir/system" 8>&- 9<&-
     readlink -f -- "$tmp_dir/system" >&8
     wait "$activate_pid"
 }
 
-# modeDeploy <host> [--from <flake>] [deploy-rs options]
+# modeDeploy <host> [-i <key>] [--from <flake>] [deploy-rs options]
 modeDeploy() {
     local host="${1:-}"
     [[ -n "$host" && "$host" != -* ]] || die "missing host, usage: nyxos deploy <host>"
     shift
-    local from="$DEPLOY_FLAKE"
+    local from="$DEPLOY_FLAKE" ssh_opts="" key=""
     local -a deploy_args=()
     while (( $# )); do
         case "$1" in
+            -i)
+                (( $# >= 2 )) || die "-i needs a key"
+                key="$2"
+                shift 2
+                ;;
             --from)
                 (( $# >= 2 )) || die "--from needs a flake"
                 from="$2"
                 shift 2
                 ;;
+            --ssh-opts)
+                (( $# >= 2 )) || die "--ssh-opts needs a value"
+                ssh_opts="$2"
+                shift 2
+                ;;
             *) deploy_args+=("$1"); shift ;;
         esac
     done
+    if [[ -n "$key" ]]; then
+        [[ -r "$key" ]] || die "can't read the key $key"
+        [[ "$key" != *[[:space:]]* ]] || die "the key's path can't have spaces, nix and deploy-rs split ssh options on them"
+        ssh_opts="-i $key -o IdentitiesOnly=yes $ssh_opts"
+        # only for this run, every connection would ask for the passphrase without it
+        eval "$(ssh-agent -s)" > /dev/null
+        agent_pid="$SSH_AGENT_PID"
+        ssh-add -q -- "$key" || die "failed to load $key"
+    fi
+    [[ -z "$ssh_opts" ]] || deploy_args+=(--ssh-opts "$ssh_opts")
 
     # locked once, deploy-rs evaluates the flake again
     local metadata
@@ -139,13 +163,31 @@ modeDeploy() {
     flake="$(jq -r .url <<< "$metadata")"
     printLog "deploying $host from $(jq -r '.revision // "uncommitted changes"' <<< "$metadata") of $from"
 
-    installableBuild "$flake#deploy.nodes.\"$host\".profiles.system.path" "$tmp_dir/profile"
+    local address
+    # shellcheck disable=SC2016 # nix expands it
+    address="$(nix "${NIX_FLAGS[@]}" eval --raw "$flake#deploy.nodes.\"$host\"" --apply 'n: "${n.profiles.system.sshUser}@${n.hostname}"')" || die "$host is not deployable"
+    local -a ssh_args
+    read -ra ssh_args <<< "$ssh_opts"
+    local password
+    read -rsp "sudo password for $address: " password || die "no password given"
+    echo >&2
+    # BatchMode so an ssh prompt fails now instead of waiting after the build
+    local status=0
+    printf '%s\n' "$password" | ssh "${ssh_args[@]}" -o BatchMode=yes "$address" "sudo -k -S -p '' true" || status="$?"
+    (( status != 255 )) || die "can't ssh into $address, pass its key with -i"
+    (( status == 0 )) || die "sudo authentication failed on $address"
+
+    NIX_SSHOPTS="$ssh_opts" installableBuild "$flake#deploy.nodes.\"$host\".profiles.system.path" --eval-store auto --store "ssh-ng://$address" --no-link
     # its checks are a `nix flake check` of every host
-    deploy --skip-checks "${deploy_args[@]}" "$flake#$host"
+    local command
+    printf -v command '%q ' deploy --skip-checks "${deploy_args[@]}" "$flake#$host"
+    # deploy-rs only reads the password from a terminal
+    printf '%s\n' "$password" | SHELL="$BASH" script --quiet --return --echo never --command "$command" /dev/null
 }
 
 tmp_dir="$(mktemp -d)"
-trap 'rm -rf -- "$tmp_dir"' EXIT
+agent_pid=""
+trap 'rm -rf -- "$tmp_dir"; [[ -z "$agent_pid" ]] || kill "$agent_pid"' EXIT
 
 case "$1" in
     deploy) modeDeploy "${@:2}" ;;

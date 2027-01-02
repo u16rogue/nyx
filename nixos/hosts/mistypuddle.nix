@@ -40,7 +40,7 @@
             refreshrate = 60;
         };
 
-        deploy.address = "mistypuddle.local";
+        deploy = { address = "mistypuddle.local"; user = "sysadmin"; };
 
         keys = {
             pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOzCtcCXDjyFOuFrmBruCoyLVWsqUI9W2ixmflH2zDLg ";
@@ -372,10 +372,6 @@
                     networking.tempAddresses = "enabled";
                 })
             ];
-
-            # Deployed to as root (`nyxos deploy`). Not wider than sysadmin, whose sudo password derives from the same key
-            services.openssh.settings.PermitRootLogin = "prohibit-password";
-            users.users.root.openssh.authorizedKeys.keys = config.users.users.sysadmin.openssh.authorizedKeys.keys;
 
             environment.systemPackages = [
                 nyx.pkgs.nyx-tty-display
